@@ -252,7 +252,7 @@ pytest
 
 The tests generate synthetic models, arrange them through the MCP server and the command line, and measure the distances on the transformed geometry.
 
-Reading the layers of sliced files is done by a small C function (`src/nemnest/_runs.c`), about 50 times faster than the Python one. It is built when nemnest is installed, if a C compiler is available; without one the install still works and the Python reader is used. `python -c "import nemnest.goo as g; print(g.COMPILED)"` tells which one you have. The release downloads always include it.
+Reading the layers of sliced files is done by a small C function (`src/nemnest/_runs.c`), about 50 times faster than the Python one. It is built when nemnest is installed, if a C compiler is available; without one the install still works and the Python reader is used. `python -c "import nemnest.goo as g; print(g.COMPILED)"` tells which one you have. The release downloads include it from version 0.3.1; in 0.3.0 it was left out by mistake, so that version uses the Python reader.
 
 ### Releasing
 

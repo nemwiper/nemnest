@@ -193,8 +193,10 @@ def cmd_arrange(ns, server):
     for p in res["plates"]:
         print(f"plate {p['plate']:>2}: {len(p['parts']):>3} parts, fill {p['fill']:.0%}, "
               f"height {p['max_height_mm']:.1f} mm")
-    for name in res["does_not_fit"]:
-        print(f"DOES NOT FIT THE PLATE: {name}")
+    for item in res["does_not_fit"]:
+        print(f"DOES NOT FIT THE PLATE: {item['name'] if isinstance(item, dict) else item}")
+    for item in res.get("turned_to_fit", []):
+        print(f"turned {item['rotation_z_deg']:g} degrees to fit the plate: {item['name']}")
     for name in res["too_tall"]:
         print(f"TOO TALL FOR THE PRINTER: {name}")
     print(f"\n{res['placed']} parts on {res['plates_count']} plates "

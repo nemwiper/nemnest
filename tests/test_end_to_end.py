@@ -443,3 +443,44 @@ def test_window_session_remembers_the_resin(workspace):
     assert gui.Session().resin is None                            # a deleted profile is not an error
     s.set_resin(None)
     assert cfg.load_config()["resin_by_printer"]["elegoo-saturn-4-ultra-16k"] is None
+
+
+def test_part_that_only_fits_turned_is_turned_not_refused(workspace, tmp_path):
+    """A bar a little too deep for the plate as it is, but fine when turned a few degrees."""
+    from nemnest import gui, server
+    plate = [100.0, 60.0, 100.0]
+    folder = tmp_path / "turn"
+    folder.mkdir()
+    a = math.radians(40)                              # a 70 x 8 mm bar lying at 40 degrees: 58.8 x 51.1 mm box
+    c, s_ = math.cos(a), math.sin(a)
+    bar = [(x * c - y * s_, x * s_ + y * c) for x, y in ((0, 0), (70, 0), (70, 8), (0, 8))]
+    nest.save_stl(folder / "bar.stl", prism(bar, 10))
+    wide = [(0, 0), (99.4, 0), (99.4, 20), (0, 20)]   # fits only flush, and only as it is
+    nest.save_stl(folder / "wide.stl", prism(wide, 10))
+    steep = math.radians(80)                          # the same bar at 80 degrees is 20 x 70.3 mm: too deep
+    c, s_ = math.cos(steep), math.sin(steep)
+    nest.save_stl(folder / "steep.stl", prism([(x * c - y * s_, x * s_ + y * c) for x, y in ((0, 0), (70, 0), (70, 8), (0, 8))], 10))
+    nest.save_stl(folder / "diag.stl", prism([(0, 0), (105, 0), (105, 4), (0, 4)], 10))   # longer than the plate: only fits across
+    huge = [(0, 0), (150, 0), (150, 80), (0, 80)]
+    nest.save_stl(folder / "huge.stl", prism(huge, 10))
+
+    scan = {m["name"]: m for m in server.tool_scan_folder({"folder": str(folder), "plate_size_mm": plate})["models"]}
+    assert scan["bar.stl"]["fits"] and "fits_turned_by_deg" not in scan["bar.stl"]
+    assert scan["steep.stl"]["fits"]
+    assert scan["diag.stl"]["fits"] and 10 < abs(scan["diag.stl"]["fits_turned_by_deg"]) < 40
+    assert not scan["huge.stl"]["fits"]
+
+    out = tmp_path / "turn_out"
+    res = server.tool_arrange_plates({"folder": str(folder), "output_dir": str(out), "plate_size_mm": plate,
+                                      "rotation_step_deg": 0, "use_gpu": False, "write_stl": False})
+    assert [u["name"] for u in res["does_not_fit"]] == ["huge.stl"]
+    turned = {t["name"]: t["rotation_z_deg"] for t in res["turned_to_fit"]}
+    assert set(turned) == {"steep.stl", "diag.stl"} and all(0 < abs(v) <= 45 for v in turned.values())
+    angles = {e["name"]: e["rotation_z_deg"] for p in res["plates"] for e in p["parts"]}
+    assert angles["bar.stl"] == 0 and angles["wide.stl"] == 0          # what fits as it is stays as it is
+    layout = json.loads((out / "layout.json").read_text(encoding="utf-8"))
+    for plate_ in layout["plates"]:
+        for e in plate_["parts"]:
+            xy = nest.move_tris(e["file"], e["rotation_z_deg"], e["pivot_mm"], e["center_mm"], e["z_min_mm"])[:, :, :2]
+            lo, hi = xy.reshape(-1, 2).min(0), xy.reshape(-1, 2).max(0)
+            assert lo[0] >= -50.06 and hi[0] <= 50.06 and lo[1] >= -30.06 and hi[1] <= 30.06, e["name"]

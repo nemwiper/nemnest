@@ -303,6 +303,7 @@ def main(argv=None) -> int:
             plate_text.set("No plates yet")
             status.set(hint if not session.files else "No part could be placed")
         problems = [f"Does not fit the plate: {u['name']}" for u in session.unplaceable]
+        problems += [f"Turned {t['rotation_z_deg']:g}° to fit: {t['name']}" for t in (session.grid or {}).get("turned", [])]
         problems += [f"Too tall for the printer: {name}" for name in session.too_tall]
         notes.set("\n".join(problems))
         prev_b.state(["!disabled"] if state["plate"] > 0 else ["disabled"])

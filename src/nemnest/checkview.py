@@ -13,7 +13,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import check, goo
+from . import check, config as cfg, goo
 
 COLOURS = np.array([(28, 30, 34), (190, 192, 198), (255, 140, 0)], dtype=np.uint8)   # empty, held, nothing below
 
@@ -59,9 +59,13 @@ def open_checker(root, path=None, start_dir=None):
     ttk.Label(top, textvariable=summary).pack(side="left")
     bar = ttk.Progressbar(top, length=220, maximum=1000, mode="determinate")
     bar.pack(side="left", padx=10)
-    min_px = tk.IntVar(value=10)
-    ttk.Label(top, text="px").pack(side="right")
-    spin = ttk.Spinbox(top, from_=1, to=100000, increment=5, width=7, textvariable=min_px)
+    try:
+        start_limit = max(0.0, float(cfg.load_config().get("island_min_mm2", 0.5)))
+    except (TypeError, ValueError):
+        start_limit = 0.5
+    min_mm2 = tk.StringVar(value=f"{start_limit:g}")
+    ttk.Label(top, text="mm²").pack(side="right")
+    spin = ttk.Spinbox(top, from_=0, to=100, increment=0.1, width=7, textvariable=min_mm2, format="%.2f")
     spin.pack(side="right", padx=(6, 4))
     ttk.Label(top, text="Hide islands smaller than").pack(side="right")
 
@@ -173,15 +177,15 @@ def open_checker(root, path=None, start_dir=None):
         if not res:
             return
         try:
-            limit = max(1, int(min_px.get()))
+            limit = max(0.0, float(min_mm2.get().replace(",", ".")))
         except (tk.TclError, ValueError):                 # the box is empty while the user types
             return
-        shown = [i for i in res["items"] if i["area_px"] >= limit]
+        shown = [i for i in res["items"] if i["area_mm2"] >= limit]
         for k, i in enumerate(shown[:2000]):
             tree.insert("", "end", iid=str(k), values=(i["layer"], f"{i['z_mm']:.2f} mm", i["area_px"], f"{i['area_mm2']:.3f}"))
         st["listed"] = shown
         hidden = len(res["items"]) - len(shown)
-        text = f"{len(shown)} islands of {limit} px or more" if shown else f"No islands of {limit} px or more"
+        text = f"{len(shown)} islands of {limit:g} mm² or more" if shown else f"No islands of {limit:g} mm² or more"
         summary.set(text + (f"   ·   {hidden} smaller ones hidden" if hidden else "")
                     + f"   ·   {res['layers']} layers")
 
@@ -248,7 +252,7 @@ def open_checker(root, path=None, start_dir=None):
         return None
     slider.configure(to=st["goo"].header["layer_count"] - 1, command=lambda v: set_layer(float(v), from_slider=True))
     tree.bind("<<TreeviewSelect>>", picked)
-    min_px.trace_add("write", lambda *_: fill())          # typing, the arrows and pasting all land here
+    min_mm2.trace_add("write", lambda *_: fill())         # typing, the arrows and pasting all land here
 
     def wheel(event):
         step(-1 if (getattr(event, "delta", 0) > 0 or getattr(event, "num", 0) == 4) else +1)

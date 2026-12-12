@@ -110,7 +110,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("check", help="look for islands in sliced .goo files")
     p.add_argument("files", nargs="+", help="sliced .goo files, or a folder of them")
-    p.add_argument("--min-px", type=int, default=10, help="ignore islands smaller than this many pixels (default 10)")
+    p.add_argument("--min-mm2", type=float, metavar="MM2",
+                   help="ignore islands smaller than this area in mm2 (default: your config, 0.5 unless changed)")
+    p.add_argument("--min-px", type=int, metavar="PIXELS", help="instead of --min-mm2: ignore islands smaller than this many pixels")
     p.add_argument("--all", action="store_true", help="list every island instead of the 20 largest per file")
     p.add_argument("--json", action="store_true")
 
@@ -120,6 +122,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--slicer", help="set the path of the mslicer command-line slicer")
     p.add_argument("--optimize-height", choices=["on", "off"], help="set the default for height optimisation")
     p.add_argument("--gap", type=float, help="set the default minimum distance between parts, mm")
+    p.add_argument("--island-min-mm2", type=float, metavar="MM2",
+                   help="set the size below which the slice check ignores an island (default 0.5)")
     p.add_argument("--check-updates", choices=["on", "off"],
                    help="whether the window looks for a newer release on GitHub at start")
 
@@ -242,11 +246,15 @@ def cmd_check(ns, server):
     files = []
     for f in ns.files:
         files += [str(p) for p in server.slice_files({"plates_dir": f})] if os.path.isdir(f) else [f]
-    res = server.tool_check_slices({"file": files, "min_area_px": ns.min_px, "max_items": 10 ** 9 if ns.all else 20})
+    if ns.min_px is not None and ns.min_mm2 is not None:
+        raise ValueError("give --min-mm2 or --min-px, not both")
+    res = server.tool_check_slices({"file": files, "min_area_px": ns.min_px, "min_area_mm2": ns.min_mm2,
+                                    "max_items": 10 ** 9 if ns.all else 20})
+    limit = f"{res['min_area_px']} px" if "min_area_px" in res else f"{res['min_area_mm2']:g} mm2"
     if ns.json:
         return res
     for r in res["checked"]:
-        print(f"{r['file']}: {r['layers']} layers, {r['islands']} islands of {ns.min_px} px or more"
+        print(f"{r['file']}: {r['layers']} layers, {r['islands']} islands of {limit} or more"
               + (f" ({r['islands_below_threshold']} smaller ones ignored)" if r["islands_below_threshold"] else ""))
         for i in r["items"]:
             print(f"   layer {i['layer']:>5}  z {i['z_mm']:7.2f} mm  {i['area_px']:>7} px  {i['area_mm2']:7.3f} mm2"
@@ -263,6 +271,10 @@ def cmd_config(ns, server):
         changes["resin"] = None if ns.resin.lower() == "none" else cfg.resolve_resin(ns.resin)["id"]
     if ns.slicer:
         changes["slicer_exe"] = ns.slicer
+    if ns.island_min_mm2 is not None:
+        if ns.island_min_mm2 < 0:
+            raise ValueError("--island-min-mm2 cannot be negative")
+        changes["island_min_mm2"] = ns.island_min_mm2
     if ns.optimize_height:
         changes["optimize_height"] = ns.optimize_height == "on"
     if ns.gap is not None:

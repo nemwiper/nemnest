@@ -212,7 +212,7 @@ Looks through sliced `.goo` files for **islands**: regions of a layer with nothi
 
 In the window, **Check slices** opens a layer viewer: the islands are listed largest first, choosing one jumps to its layer and zooms on it, and the mouse wheel or the arrows move through the layers. What has something underneath is grey, what has nothing under it is orange.
 
-It works on the runs the file stores instead of rebuilding each layer image, so a whole 16K plate of about 3000 layers takes around 5 seconds on 6 cores. Islands of a few pixels are slicing noise: by default those under 10 pixels are hidden.
+It works on the runs the file stores instead of rebuilding each layer image, so a whole 16K plate of about 3000 layers takes around 5 seconds on 6 cores. Small islands are common and harmless: on real plates, islands up to about 0.7 mm² printed without trouble. By default those under 0.5 mm² are hidden; change it in the window, with `--min-mm2`, or for good with `nemnest config --island-min-mm2`.
 
 What it cannot tell: whether a support will actually print. A part that depends on a tall thin support is not an island in the file, and is not reported.
 

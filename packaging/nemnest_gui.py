@@ -2,7 +2,8 @@
 
 `nemnest --selftest result.json` checks the frozen program without a screen:
 the drag-and-drop Tk extension, the bundled printer profiles, the worker
-processes that read STL files and a real arrangement. The build workflows run
+processes that read STL files, a real arrangement and the compiled reader of
+sliced layers. The build workflows run
 it after building; the result is written to a file because a windowed program
 has no console on Windows.
 """
@@ -67,7 +68,15 @@ def selftest(out_path: str) -> int:
             report["plates"] = len(plates)
             report["parts"] = sum(len(p["parts"]) for p in plates)
             report["files"] = sorted(p.name for p in out.iterdir())
-        report["ok"] = report["signature_check"] == "ok" and report["worker_processes"] >= 1 and report["parts"] == 12 and "plate_01.stl" in report["files"]
+        # the compiled reader of sliced layers must be inside the program, and give the Python reader's answer
+        from nemnest import goo
+        report["compiled_reader"] = bool(goo.COMPILED)
+        sample = bytes([0x05, 0xDC, 0x12, 0x41, 0x07, 0x93, 0x03, 0x20, 0x11, 0x17, 0xC9])   # one token of each kind
+        fast, slow = goo.decode_runs(sample), goo.decode_runs_python(sample)
+        report["reader_agrees"] = (fast[0].tolist() == slow[0].tolist() == [5, 300, 1, 3, 70000, 9]
+                                   and fast[1].tolist() == slow[1].tolist() == [0, 255, 7, 10, 0, 255])
+        report["ok"] = (report["signature_check"] == "ok" and report["worker_processes"] >= 1 and report["parts"] == 12
+                        and "plate_01.stl" in report["files"] and report["compiled_reader"] and report["reader_agrees"])
     except Exception:
         report["error"] = traceback.format_exc()
     Path(out_path).write_text(json.dumps(report, indent=2))

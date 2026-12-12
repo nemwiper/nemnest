@@ -25,6 +25,7 @@ DEFAULTS = {
     "small_raft_mm2": 1200.0,
     "attach_min_mm2": 10.0,
     "gui_import_summary": True,
+    "island_min_mm2": 0.5,       # islands smaller than this are not reported by the slice check
     "check_updates": True,
     "slice_defaults": {},
     "goo_profile": {},

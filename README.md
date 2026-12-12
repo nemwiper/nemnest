@@ -212,7 +212,7 @@ Looks through sliced `.goo` files for **islands**: regions of a layer with nothi
 
 In the window, **Check slices** opens a layer viewer: the islands are listed largest first, choosing one jumps to its layer and zooms on it, and the mouse wheel or the arrows move through the layers. What has something underneath is grey, what has nothing under it is orange.
 
-It works on the runs the file stores instead of rebuilding each layer image, so a whole 16K plate of about 3000 layers takes around 5 seconds on 6 cores. Islands of a few pixels are slicing noise: by default those under 10 pixels are hidden.
+It works on the runs the file stores instead of rebuilding each layer image, so a whole 16K plate of about 3000 layers takes around 5 seconds on 6 cores. Small islands are common and harmless: on real plates, islands up to about 0.7 mm² printed without trouble. By default those under 0.5 mm² are hidden; change it in the window, with `--min-mm2`, or for good with `nemnest config --island-min-mm2`.
 
 What it cannot tell: whether a support will actually print. A part that depends on a tall thin support is not an island in the file, and is not reported.
 
@@ -252,7 +252,7 @@ pytest
 
 The tests generate synthetic models, arrange them through the MCP server and the command line, and measure the distances on the transformed geometry.
 
-Reading the layers of sliced files is done by a small C function (`src/nemnest/_runs.c`), about 50 times faster than the Python one. It is built when nemnest is installed, if a C compiler is available; without one the install still works and the Python reader is used. `python -c "import nemnest.goo as g; print(g.COMPILED)"` tells which one you have. The release downloads always include it.
+Reading the layers of sliced files is done by a small C function (`src/nemnest/_runs.c`), about 50 times faster than the Python one. It is built when nemnest is installed, if a C compiler is available; without one the install still works and the Python reader is used. `python -c "import nemnest.goo as g; print(g.COMPILED)"` tells which one you have. The release downloads include it from version 0.3.1; in 0.3.0 it was left out by mistake, so that version uses the Python reader.
 
 ### Releasing
 

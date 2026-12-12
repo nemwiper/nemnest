@@ -205,8 +205,12 @@ TOOLS = [
                 "file": {"description": "A sliced .goo file, or a list of them.",
                          "anyOf": [{"type": "string"}, {"type": "array", "items": {"type": "string"}}]},
                 "plates_dir": {"type": "string", "description": "Instead of file: a folder, to check every .goo in it."},
+                "min_area_mm2": {"type": "number",
+                                 "description": "Ignore islands smaller than this area in mm2. Default: the user's "
+                                                "config, 0.5 unless changed. Islands up to about 0.7 mm2 have "
+                                                "printed without trouble on real plates."},
                 "min_area_px": {"type": "integer",
-                                "description": "Ignore islands smaller than this many pixels (default 10)."},
+                                "description": "Instead of min_area_mm2: ignore islands smaller than this many pixels."},
                 "max_items": {"type": "integer", "description": "Islands listed per file, largest first (default 50)."},
             },
         },
@@ -370,17 +374,24 @@ def slice_files(args) -> list:
 
 
 def tool_check_slices(args):
-    min_px = int(args.get("min_area_px", 10))
+    by_px = args.get("min_area_px") is not None
+    if by_px:
+        min_px = int(args["min_area_px"])
+    else:
+        default = cfg.load_config().get("island_min_mm2", 0.5)
+        min_mm2 = float(args["min_area_mm2"]) if args.get("min_area_mm2") is not None else float(default)
+        if min_mm2 < 0:
+            raise ValueError("min_area_mm2 cannot be negative")
     limit = int(args.get("max_items", 50))
     out = []
     for f in slice_files(args):
         res = check.check_file(f, workers=int(args["workers"]) if "workers" in args else None)
-        shown = [i for i in res["items"] if i["area_px"] >= min_px]
+        shown = [i for i in res["items"] if (i["area_px"] >= min_px if by_px else i["area_mm2"] >= min_mm2)]
         out.append({"file": str(f), "layers": res["layers"], "resolution_px": res["resolution_px"],
                     "islands": len(shown), "islands_below_threshold": len(res["items"]) - len(shown),
                     "largest_island_mm2": round(shown[0]["area_mm2"], 3) if shown else 0.0,
                     "items": [{**i, "area_mm2": round(i["area_mm2"], 4)} for i in shown[:limit]]})
-    return {"min_area_px": min_px, "checked": out}
+    return {**({"min_area_px": min_px} if by_px else {"min_area_mm2": min_mm2}), "checked": out}
 
 
 HANDLERS = {

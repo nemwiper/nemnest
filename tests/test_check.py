@@ -182,7 +182,17 @@ def test_cli_and_tool_check(sliced, capsys):
     assert "islands" in out and "layer" in out
     assert cli.main(["check", str(path.parent), "--json"]) == 0
     data = json.loads(capsys.readouterr().out)
-    assert data["checked"][0]["file"] == str(path) and data["min_area_px"] == 10
+    assert data["checked"][0]["file"] == str(path) and data["min_area_mm2"] == 0.5 and "min_area_px" not in data
+    # the default is in mm2 and hides small islands; a test pixel is 0.05 x 0.04 mm, so nothing here reaches 0.5 mm2
+    everything = server.tool_check_slices({"file": str(path), "min_area_mm2": 0})["checked"][0]
+    assert data["checked"][0]["islands"] == 0 and everything["islands"] > 0
+    assert data["checked"][0]["islands_below_threshold"] == everything["islands"]
+    some = server.tool_check_slices({"file": str(path), "min_area_mm2": 0.02})["checked"][0]       # 10 test pixels
+    assert some["islands"] == sum(i["area_px"] >= 10 for i in everything["items"]) and 0 < some["islands"] < everything["islands"]
+    assert cli.main(["check", str(path), "--min-mm2", "0.02", "--min-px", "3"]) == 1
+    capsys.readouterr()
+    with pytest.raises(ValueError):
+        server.tool_check_slices({"file": str(path), "min_area_mm2": -1})
     res = server.tool_check_slices({"file": str(path), "min_area_px": 1, "max_items": 2})
     assert len(res["checked"][0]["items"]) <= 2 and res["checked"][0]["islands"] >= len(res["checked"][0]["items"])
     assert cli.main(["check", str(path.parent / "missing.goo")]) == 1

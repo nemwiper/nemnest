@@ -281,6 +281,19 @@ def narrowest_angle(part: Part, plate_w: float, step: float = 0.25):
     return best[1], best[2], best[3]
 
 
+def smallest_turn(part: Part, room_w: float, room_d: float, step: float = 0.5, accept=None):
+    """The rotation closest to the original orientation at which the part's
+    extent fits in room_w x room_d, or None if it never does. `accept(angle)`
+    may refuse an angle (the search goes on) and is where the caller uses it."""
+    for k in range(1, int(round(180 / step)) + 1):
+        for a in (k * step, -k * step):
+            lo, hi = hull_extent(part, a)
+            w, d = hi - lo
+            if w <= room_w and d <= room_d and (accept is None or accept(float(a % 360))):
+                return float(a % 360)
+    return None
+
+
 def variant(part: Part, theta: float, grow: int):
     """Footprints rotated by theta degrees about the centre and grown by `grow` px.
 
@@ -465,33 +478,52 @@ def pack(parts, labels, plate_w, plate_d, res, gap, edge, angles,
 
     cache: dict = {}
     oversize: dict = {}
+    turned: dict = {}               # parts that fit only turned away from the angles asked for: path -> angle
     for p in parts:
         if p.path in cache:
             continue
         best_a, best_d, best_w = narrowest_angle(p, plate_w)
-        own = [best_a, best_a + 180.0] if len(angles) > 1 else []
+        own = [best_a, best_a + 180.0]
         vs = []
         seen = set()
-        for th in list(angles) + own:
+
+        def add(th):
             _full, m, k0 = variant(p, th, g)
             if m.shape[0] > hg or m.shape[1] > wg:
-                continue
+                return False
             key = (m.shape, m.tobytes())
-            if key in seen:
-                continue
-            seen.add(key)
-            vs.append((th, m.astype(np.float64), k0, float(m.sum()), None, None, (0.0, 0.0), False))
+            if key not in seen:
+                seen.add(key)
+                vs.append((th, m.astype(np.float64), k0, float(m.sum()), None, None, (0.0, 0.0), False))
+            return True
+
+        for th in list(angles) + (own if len(angles) > 1 else []):
+            add(th)
+        free = len(angles) > 1                 # the caller lets parts rotate
+        # the narrowest orientation and its opposite: nearest to the original one first
+        near = sorted((a % 360 for a in own), key=lambda a: min(a, 360 - a))
+        if not vs and not free:
+            # It does not fit as it is and rotating was not asked for. Before giving
+            # up, turn just this part, by as little as possible.
+            if smallest_turn(p, plate_w - 2 * edge, plate_d - 2 * edge, accept=add) is not None                     or any(add(a) for a in near):
+                turned[p.path] = vs[0][0]
         if not vs:
-            for th in own or list(angles):
+            for th in (own if free else list(angles) + near):
                 tv = tight_variant(p, th)
                 if tv is not None:
                     vs.append(tv)
+                    if not free and th not in angles:
+                        turned[p.path] = th
+                    if not free:
+                        break
         if not vs:
             oversize[p.path] = {"min_depth_mm": round(best_d, 2), "length_mm": round(best_w, 2),
                                 "over_by_mm": round(max(best_d - plate_d, best_w - plate_w), 2)}
         cache[p.path] = vs
 
     todo = [(p, l) for p, l in zip(parts, labels) if cache[p.path]]
+    turned_labels = [{"name": l, "rotation_z_deg": round(turned[p.path] if turned[p.path] <= 180 else turned[p.path] - 360, 2)}
+                     for p, l in zip(parts, labels) if p.path in turned and cache[p.path]]
     unplaceable = [{"name": l, **oversize[p.path]} for p, l in zip(parts, labels) if not cache[p.path]]
     if not todo:
         return [], 0, unplaceable, dict(gx0=gx0, gy0=gy0, res=res, grow=g, hg=hg, wg=wg)
@@ -581,7 +613,7 @@ def pack(parts, labels, plate_w, plate_d, res, gap, edge, angles,
         for k, pl in enumerate(plates):
             for it in pl.items:
                 it.plate = k
-        grid = dict(gx0=gx0, gy0=gy0, res=res, grow=g, hg=hg, wg=wg, lower_bound=lower, attempts=1,
+        grid = dict(gx0=gx0, gy0=gy0, res=res, grow=g, hg=hg, wg=wg, turned=turned_labels, lower_bound=lower, attempts=1,
                     stats={"backend": "GPU (CuPy)" if cp is not None else "CPU", "fixed_order": True})
         return [it for pl in plates for it in pl.items], len(plates), unplaceable, grid
 
@@ -1046,7 +1078,7 @@ def pack(parts, labels, plate_w, plate_d, res, gap, edge, angles,
         for it in pl.items:
             it.plate = k
     placements = [it for pl in best for it in pl.items]
-    grid = dict(gx0=gx0, gy0=gy0, res=res, grow=g, hg=hg, wg=wg,
+    grid = dict(gx0=gx0, gy0=gy0, res=res, grow=g, hg=hg, wg=wg, turned=turned_labels,
                 lower_bound=lower, attempts=tried, stats=stats)
     return placements, len(best), unplaceable, grid
 
@@ -1293,6 +1325,7 @@ def write_layout(output_dir, printer, placements, n_plates, grid, settings, mode
         "load_s": round(load_s, 1),
         "plates": plates,
         "does_not_fit": list(unplaceable),
+        "turned_to_fit": grid.get("turned", []),
         "too_tall": list(too_tall),
     }
     (out / "layout.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
@@ -1306,6 +1339,10 @@ def scan(folder, printer, res=0.5, exclude=None, workers=None) -> dict:
     for p in load_parts([(str(f), res, None, 0.0) for f in files], workers):
         dx, dy, dz = p.size
         fits_xy = min(dx, dy) <= min(plate_w, plate_d) and max(dx, dy) <= max(plate_w, plate_d)
+        turn = None
+        if not fits_xy:                       # the box does not fit, the part turned on the plate may
+            turn = smallest_turn(p, plate_w, plate_d)
+            fits_xy = turn is not None
         rows.append({
             "name": p.name,
             "size_mm": [round(dx, 2), round(dy, 2), round(dz, 2)],
@@ -1313,6 +1350,7 @@ def scan(folder, printer, res=0.5, exclude=None, workers=None) -> dict:
             "footprint_mm2": round(p.area, 1),
             "z_min_mm": round(p.zmin, 3),
             "fits": bool(fits_xy and dz <= plate_h),
+            **({"fits_turned_by_deg": round(turn if turn <= 180 else turn - 360, 2)} if turn is not None else {}),
         })
     total = sum(r["footprint_mm2"] for r in rows)
     return {"folder": str(folder), "count": len(rows), "models": rows,

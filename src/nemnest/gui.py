@@ -15,7 +15,7 @@ import re
 import threading
 from pathlib import Path
 
-from . import __version__, config as cfg, nest
+from . import __version__, changelog, config as cfg, nest
 
 HINT = "Add STL files to start"
 HINT_DROP = "Drop STL files or folders here"
@@ -35,6 +35,91 @@ def progress_fraction(info: dict) -> float:
             "height": 0.70 + 0.25 * share, "rafts": 0.97}.get(info["phase"], 0.0)
 
 
+def news_to_show(config: dict, existing_user: bool, version: str = __version__) -> list:
+    """The changelog sections to show when this version starts for the first
+    time: everything since the version that ran last. Nothing on a first
+    install, after a downgrade, or if the user turned the notes off."""
+    last = config.get("last_version")
+    if last == version or not config.get("show_whats_new", True):
+        return []
+    if not last:
+        return changelog.since(None, version) if existing_user else []
+    return changelog.since(last, version)
+
+
+def fill_notes(text, markdown: str) -> None:
+    """Write simple Markdown (## headings, - bullets, **bold**, *italic*,
+    `code`) into a Tk Text widget as formatted text, never as markup."""
+    for line in markdown.strip().splitlines():
+        line = line.rstrip()
+        if line.startswith("#"):
+            text.insert("end", line.lstrip("#").strip() + "\n", "heading")
+            continue
+        tag = ()
+        if line.lstrip().startswith(("- ", "* ")):
+            line, tag = "\u2022  " + line.lstrip()[2:], ("bullet",)
+        for piece in re.split(r"(\*\*.+?\*\*|\*.+?\*|`.+?`)", line):
+            if len(piece) > 4 and piece.startswith("**") and piece.endswith("**"):
+                text.insert("end", piece[2:-2], tag + ("bold",))
+            elif len(piece) > 2 and piece[0] == piece[-1] == "*":
+                text.insert("end", piece[1:-1], tag + ("italic",))
+            elif len(piece) > 2 and piece[0] == piece[-1] == "`":
+                text.insert("end", piece[1:-1], tag + ("code",))
+            else:
+                text.insert("end", piece, tag)
+        text.insert("end", "\n", tag)
+
+
+def notes_window(root, tk, ttk, centre, title: str, lead: str, markdown: str, url: str | None = None,
+                 toggle=None):
+    """A window with release notes. `url` adds a button that opens the release
+    page; `toggle` = (label, initial, callback) adds a checkbox."""
+    import tkinter.font as tkfont
+    import webbrowser
+
+    win = tk.Toplevel(root)
+    win.title(title)
+    win.transient(root)
+    win.minsize(420, 260)
+    frame = ttk.Frame(win, padding=14)
+    frame.pack(fill="both", expand=True)
+    base = tkfont.nametofont("TkDefaultFont")
+    size = abs(int(base.cget("size"))) or 9
+    family = base.cget("family")
+    ttk.Label(frame, text=lead, font=(family, size + 3, "bold")).pack(anchor="w", pady=(0, 8))
+
+    foot = ttk.Frame(frame)
+    foot.pack(side="bottom", fill="x", pady=(10, 0))
+    if toggle:
+        label, initial, changed = toggle
+        var = tk.BooleanVar(value=initial)
+        ttk.Checkbutton(foot, text=label, variable=var, command=lambda: changed(var.get())).pack(side="left")
+    close = ttk.Button(foot, text="Close", command=win.destroy)
+    close.pack(side="right")
+    if url:
+        ttk.Button(foot, text="Open on GitHub", command=lambda: webbrowser.open(url)).pack(side="right", padx=6)
+
+    holder = ttk.Frame(frame)
+    holder.pack(fill="both", expand=True)
+    scroll = ttk.Scrollbar(holder, orient="vertical")
+    scroll.pack(side="right", fill="y")
+    text = tk.Text(holder, width=72, height=18, wrap="word", relief="flat", borderwidth=0, padx=10, pady=8,
+                   font=(family, size), yscrollcommand=scroll.set, cursor="arrow")
+    text.pack(side="left", fill="both", expand=True)
+    scroll.config(command=text.yview)
+    text.tag_configure("heading", font=(family, size + 2, "bold"), spacing1=12, spacing3=4)
+    text.tag_configure("bold", font=(family, size, "bold"))
+    text.tag_configure("italic", font=(family, size, "italic"))
+    text.tag_configure("code", font=("Consolas" if os.name == "nt" else "Menlo", size))
+    text.tag_configure("bullet", lmargin1=6, lmargin2=22, spacing1=2, spacing3=4)
+    fill_notes(text, markdown)
+    text.configure(state="disabled")
+    win.bind("<Escape>", lambda _e: win.destroy())
+    close.focus_set()
+    centre(win)
+    return win
+
+
 class Session:
     """The parts imported so far and their current layout."""
 
@@ -48,6 +133,7 @@ class Session:
         self.parts: dict[str, nest.Part] = {}
         self.label_index: dict[str, int] = {}
         self.settings: dict = {}
+        self.project: str | None = None      # the project file this session was opened from or saved to
         self.clear_layout()
 
     # ---- parts
@@ -195,6 +281,81 @@ class Session:
         return nest.write_layout(output_dir, self.plate(), self.placements, self.n_plates, self.grid,
                                  self.settings, models=len(self.files), unplaceable=self.unplaceable,
                                  too_tall=self.too_tall, write_stl=write_stl)
+
+
+    # ---- projects: the layout.json that every export writes is also what opens again
+    def save_project(self, path) -> dict:
+        """Write the layout on screen to one JSON file, touching nothing else in its folder."""
+        if not self.placements:
+            raise ValueError("Nothing to save: add some STL files first.")
+        result = nest.write_layout(None, self.plate(), self.placements, self.n_plates, self.grid, self.settings,
+                                   models=len(self.files), unplaceable=self.unplaceable, too_tall=self.too_tall,
+                                   json_path=path, extra={"resin": (self.resin or {}).get("id")})
+        self.project = str(path)
+        return result
+
+    def load_project(self, path, workers=None) -> dict:
+        """Open a project, or the layout.json of an export: same parts, same
+        places, same printer and settings. Returns what was found and what was
+        not: {"placed", "plates", "missing": [file names]}. Nothing is changed
+        if the file is not a nemnest layout."""
+        path = Path(path)
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            plates = data["plates"]
+            size = [float(v) for v in data["printer"]["size_mm"]]
+            settings = dict(data.get("settings") or {})
+            entries = [(k, e) for k, plate in enumerate(plates) for e in plate["parts"]]
+            for _k, e in entries:
+                e["file"], e["name"], e["rotation_z_deg"], e["center_mm"][1]
+        except (OSError, ValueError, KeyError, TypeError, IndexError) as exc:
+            raise ValueError(f"{path.name} is not a nemnest project or layout ({type(exc).__name__}: {exc}).") from None
+
+        # the printer: the known profile when it is still the same machine, else the plate stored in the file
+        stored = dict(data["printer"])
+        try:
+            known = cfg.resolve_printer(stored.get("id") or stored.get("name"), self.config)
+        except ValueError:
+            known = None
+        if known and [float(v) for v in known["size_mm"]] == size:
+            printer = known
+        else:
+            printer = cfg.resolve_printer({k: stored[k] for k in ("id", "name", "size_mm", "resolution_px") if k in stored})
+        gap = cfg.check_gap(settings.get("gap_mm", self.gap))
+        edge = float(settings.get("edge_margin_mm", self.edge))
+        res = float(settings.get("resolution_mm", self.res))
+        raft = float(settings.get("raft_height_mm", self.raft_height))
+
+        def locate(entry):
+            for candidate in (entry["file"], path.parent / (entry.get("file_rel") or ""), path.parent / Path(entry["file"]).name):
+                if candidate and Path(candidate).is_file():
+                    return str(Path(candidate))
+            return None
+        found = [(k, e, locate(e)) for k, e in entries]
+        missing = sorted({Path(e["file"]).name for _k, e, where in found if where is None})
+        wanted = list(dict.fromkeys(where for _k, _e, where in found if where))
+        parts = dict(zip(wanted, nest.load_parts([(p, res, None, raft) for p in wanted], workers))) if wanted else {}
+
+        self.printer, self.gap, self.edge, self.res, self.raft_height = printer, gap, edge, res, raft
+        self.parts = parts
+        self.clear_layout()
+        self.grid = {**nest.grid_for(size[0], size[1], res, gap, edge), "stats": {}}
+        self.files, self.placements, self.label_index = [], [], {}
+        for k, e, where in found:
+            if where is None:
+                continue
+            self.label_index[e["name"]] = len(self.files)
+            self.files.append(where)
+            self.placements.append(nest.placement_from_entry(parts[where], e, k, self.grid))
+        self.n_plates = len(plates)
+        self.settings = settings
+        self.optimised = not settings.get("fixed_order", False)
+        self.project = str(path)
+        try:
+            self.resin = cfg.resolve_resin(data.get("resin"), self.config, printer.get("id")) if data.get("resin") else self._remembered_resin()
+        except ValueError:                      # the resin profile of the project no longer exists
+            self.resin = None
+        return {"placed": len(self.placements), "plates": self.n_plates, "missing": missing}
 
 
 save_printer = cfg.save_printer      # kept here for callers of the earlier location
@@ -525,12 +686,74 @@ def main(argv=None) -> int:
         ttk.Button(frame, text="Cancel", command=win.destroy).pack(side="right", padx=6)
         win.grab_set()
 
+    def ask_slice_name(folder):
+        """Ask how to call the print files. Returns the name ("" = keep plate_NN), or None if cancelled."""
+        win = tk.Toplevel(root)
+        win.title("Name of the print files")
+        win.transient(root)
+        win.resizable(False, False)
+        frame = ttk.Frame(win, padding=14)
+        frame.pack()
+        ttk.Label(frame, text="Name for the print files").grid(row=0, column=0, sticky="w", padx=(0, 10))
+        start = state.get("slice_name")
+        if start is None:
+            start = Path(folder).name                      # the folder is usually named after the figure
+        var = tk.StringVar(value=start)
+        entry = ttk.Entry(frame, width=30, textvariable=var)
+        entry.grid(row=0, column=1, sticky="w")
+        preview = tk.StringVar()
+        ttk.Label(frame, textvariable=preview, foreground="#666").grid(row=1, column=0, columnspan=2, sticky="w", pady=(8, 10))
+        fmt = (session.printer.get("formats") or ["goo"])[0]
+        answer = {"name": None}
+
+        def show(*_):
+            text = var.get().strip()
+            if not text:
+                preview.set(f"Empty: the files are called plate_01.{fmt}, plate_02.{fmt}, …")
+                return
+            try:
+                stem = cfg.file_stem(text)
+                preview.set(f"The files will be called {stem}_01.{fmt}, {stem}_02.{fmt}, …")
+            except ValueError:
+                preview.set("This cannot be used as a file name.")
+
+        def accept(_event=None):
+            text = var.get().strip()
+            if text:
+                try:
+                    text = cfg.file_stem(text)
+                except ValueError as exc:
+                    messagebox.showerror("nemnest", str(exc), parent=win)
+                    return
+            answer["name"] = text
+            state["slice_name"] = text
+            win.destroy()
+        var.trace_add("write", show)
+        show()
+        row = ttk.Frame(frame)
+        row.grid(row=2, column=0, columnspan=2, sticky="e")
+        ttk.Button(row, text="Cancel", command=win.destroy).pack(side="left", padx=6)
+        ttk.Button(row, text="Slice", command=accept).pack(side="left")
+        win.bind("<Return>", accept)
+        win.bind("<Escape>", lambda _e: win.destroy())
+        centre(win)
+        entry.focus_set()
+        entry.selection_range(0, "end")
+        win.grab_set()
+        root.wait_window(win)
+        return answer["name"]
+
     def export(slice_too=False):
         if not session.placements:
             return
         folder = filedialog.askdirectory(title="Folder for the plate files (existing plate_NN files are replaced)")
         if not folder:
             return
+        name = None
+        if slice_too:
+            name = ask_slice_name(folder)
+            if name is None:                               # cancelled
+                return
 
         def work():
             result = session.export(folder)
@@ -538,6 +761,8 @@ def main(argv=None) -> int:
             if slice_too:
                 from . import server
                 args = {"plates_dir": folder, "printer": session.printer}
+                if name:
+                    args["name"] = name
                 if session.resin:
                     args["resin"] = session.resin
                 sliced = server.tool_slice_plates(args)
@@ -550,7 +775,8 @@ def main(argv=None) -> int:
             text = f"{result['plates_count']} plates written to\n{folder}"
             if sliced:
                 total = sum((s["profile_applied"] or {}).get("printing_time_s", 0) for s in sliced["sliced"])
-                text += f"\n\n{len(sliced['sliced'])} print files ({sliced['format']})"
+                names = [Path(s["output"]).name for s in sliced["sliced"]]
+                text += f"\n\n{len(names)} print files: {names[0]}" + (f" … {names[-1]}" if len(names) > 1 else "")
                 used = sliced.get("settings", {})
                 text += f"\nResin: {sliced.get('resin') or 'printer defaults'}"
                 if "exposure_time_s" in used:
@@ -867,6 +1093,89 @@ def main(argv=None) -> int:
     resin_combo.bind("<<ComboboxSelected>>", pick_resin)
     button("manage", "Printers and resins…", manage, parent=bar2)
 
+    def sync_choices():
+        """Show the session's printer and resin in the two lists (after a project was opened)."""
+        names = list(printer_names())
+        if session.printer.get("name") not in names:
+            names.append(session.printer.get("name", ""))        # a plate that only the project knows
+        combo["values"] = names
+        printer_var.set(session.printer.get("name", ""))
+        resin_combo["values"] = [NO_RESIN] + list(resin_names())
+        resin_var.set(session.resin["name"] if session.resin else NO_RESIN)
+
+    def open_project():
+        if state["busy"]:
+            return
+        start = str(Path(session.project).parent) if session.project else state.get("sliced_dir")
+        path = filedialog.askopenfilename(title="Open a project (or the layout.json of an export)", initialdir=start or None,
+                                          filetypes=[("nemnest project", "*.json"), ("All files", "*.*")])
+        if not path:
+            return
+        if session.files and not messagebox.askyesno("nemnest", "Replace the parts on screen with the project?"):
+            return
+
+        def done(report):
+            sync_choices()
+            status.set(f"Opened {Path(path).name}: {report['placed']} parts on {report['plates']} plates")
+            if report["missing"]:
+                shown = ", ".join(report["missing"][:8]) + (" …" if len(report["missing"]) > 8 else "")
+                messagebox.showwarning("nemnest", f"{len(report['missing'])} STL files of this project were not found "
+                                                  f"and are left out:\n{shown}\n\nThey are looked for where they were, "
+                                                  "and next to the project file.")
+        state["plate"] = 0
+        run("Opening the project…", lambda: session.load_project(path), done)
+
+    def save_project():
+        if state["busy"] or not session.placements:
+            return
+        start = Path(session.project) if session.project else None
+        path = filedialog.asksaveasfilename(title="Save the project", defaultextension=".json",
+                                            initialdir=str(start.parent) if start else None,
+                                            initialfile=start.name if start else "project.json",
+                                            filetypes=[("nemnest project", "*.json")])
+        if not path:
+            return
+        try:
+            session.save_project(path)
+        except (OSError, ValueError) as exc:
+            messagebox.showerror("nemnest", str(exc))
+            return
+        status.set(f"Project saved: {path}")
+
+    buttons["save_project"] = ttk.Button(bar2, text="Save project…", command=save_project)
+    buttons["save_project"].pack(side="right")
+    buttons["open_project"] = ttk.Button(bar2, text="Open project…", command=open_project)
+    buttons["open_project"].pack(side="right", padx=6)
+
+    def whats_new():
+        parts = changelog.upto(__version__)       # not the notes of a version still in the making
+        if not parts:
+            messagebox.showinfo("nemnest", "The notes of the versions are not in this installation.")
+            return
+        notes_window(root, tk, ttk, centre, "What's new", f"nemnest {__version__}", changelog.as_text(parts),
+                     url="https://github.com/nemwiper/nemnest/releases")
+    buttons["news"] = ttk.Button(bar2, text="What's new", command=whats_new)
+    buttons["news"].pack(side="right", padx=(0, 6))
+
+    def greet_after_update():
+        try:
+            had_config = cfg.config_path().is_file()
+            parts = news_to_show(session.config, had_config)
+            if session.config.get("last_version") != __version__:
+                session.config["last_version"] = __version__
+                cfg.save_config({"last_version": __version__})
+        except Exception:
+            return                          # never in the way of opening the window
+        if not parts:
+            return
+
+        def keep(on):
+            session.config["show_whats_new"] = on
+            cfg.save_config({"show_whats_new": on})
+        notes_window(root, tk, ttk, centre, "nemnest was updated", f"What's new in nemnest {__version__}",
+                     changelog.as_text(parts) if len(parts) > 1 else parts[0]["notes"],
+                     toggle=("Show this after each update", True, keep))
+
 
     # ---- plate navigation: wheel, arrows, page keys
     def wheel(event):
@@ -904,10 +1213,18 @@ def main(argv=None) -> int:
     canvas.bind("<Configure>", resized)
 
     setup_updates(root, tk, ttk, messagebox, body, state, centre)
+    root.after(600, greet_after_update)
 
-    session.add_paths(argv or [])
-    if session.files:
-        session.layout()
+    projects = [p for p in (argv or []) if str(p).lower().endswith(".json")]
+    if projects:
+        try:
+            session.load_project(projects[0])
+        except ValueError as exc:
+            root.after(300, lambda: messagebox.showerror("nemnest", str(exc)))
+    else:
+        session.add_paths(argv or [])
+        if session.files:
+            session.layout()
     root.after(50, refresh)
     root.after(80, poll)
     root.mainloop()
@@ -951,9 +1268,15 @@ def setup_updates(root, tk, ttk, messagebox, body, state, centre):
                         f"pip install --upgrade git+https://github.com/{update.REPO}@{tag}")
         else:
             message.set(f"nemnest {tag} is available (you have {__version__}).")
-        ttk.Button(buttons, text="What's new", command=lambda: webbrowser.open(rel["url"])).pack(side="left", padx=4)
+        ttk.Button(buttons, text=f"What's new in {tag}", command=lambda: news(rel)).pack(side="left", padx=4)
         ttk.Button(buttons, text="Not now", command=banner.pack_forget).pack(side="left", padx=4)
         banner.pack(side="top", fill="x", before=body)
+
+    def news(rel):
+        if not rel.get("notes", "").strip():
+            webbrowser.open(rel["url"])
+            return
+        notes_window(root, tk, ttk, centre, "What's new", f"nemnest {rel['tag']}", rel["notes"], url=rel["url"])
 
     def install(rel):
         if state["busy"]:

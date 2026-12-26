@@ -75,7 +75,9 @@ def selftest(out_path: str) -> int:
         fast, slow = goo.decode_runs(sample), goo.decode_runs_python(sample)
         report["reader_agrees"] = (fast[0].tolist() == slow[0].tolist() == [5, 300, 1, 3, 70000, 9]
                                    and fast[1].tolist() == slow[1].tolist() == [0, 255, 7, 10, 0, 255])
-        report["ok"] = (report["signature_check"] == "ok" and report["worker_processes"] >= 1 and report["parts"] == 12
+        from nemnest import changelog
+        report["notes_of_this_version"] = bool(changelog.notes(__version__))
+        report["ok"] = (report["notes_of_this_version"] and report["signature_check"] == "ok" and report["worker_processes"] >= 1 and report["parts"] == 12
                         and "plate_01.stl" in report["files"] and report["compiled_reader"] and report["reader_agrees"])
     except Exception:
         report["error"] = traceback.format_exc()

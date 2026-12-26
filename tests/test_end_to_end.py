@@ -484,3 +484,124 @@ def test_part_that_only_fits_turned_is_turned_not_refused(workspace, tmp_path):
             xy = nest.move_tris(e["file"], e["rotation_z_deg"], e["pivot_mm"], e["center_mm"], e["z_min_mm"])[:, :, :2]
             lo, hi = xy.reshape(-1, 2).min(0), xy.reshape(-1, 2).max(0)
             assert lo[0] >= -50.06 and hi[0] <= 50.06 and lo[1] >= -30.06 and hi[1] <= 30.06, e["name"]
+
+
+def test_print_files_can_be_named(tmp_path):
+    from nemnest import server
+    stl = tmp_path / "plate_03.stl"
+    assert server.sliced_path(stl, "goo") == tmp_path / "plate_03.goo"
+    assert server.sliced_path(stl, "goo", "") == tmp_path / "plate_03.goo"
+    assert server.sliced_path(stl, "goo", "Trigger") == tmp_path / "Trigger_03.goo"
+    assert server.sliced_path(tmp_path / "plate_12.stl", "ctb", "  Nova v2 ") == tmp_path / "Nova v2_12.ctb"
+    assert cfg.file_stem('a/b\\c:d*e?"f<g>h|i') == "a_b_c_d_e_f_g_h_i"
+    assert cfg.file_stem("..Sothis..") == "Sothis" and len(cfg.file_stem("x" * 200)) == 60
+    for bad in ("", "   ", "...", "///"):
+        with pytest.raises(ValueError):
+            cfg.file_stem(bad)
+    # a bad name is refused before anything is sliced, even with no slicer at all
+    (tmp_path / "plate_01.stl").write_bytes(b"x")
+    with pytest.raises((ValueError, RuntimeError)) as err:
+        server.tool_slice_plates({"plates_dir": str(tmp_path), "name": "///", "format": "goo"})
+    assert "file name" in str(err.value) or "mslicer" in str(err.value)
+
+
+def _where(session):
+    """Each placed part with its rotation and position on the plate, as an export would write them."""
+    out = []
+    for it in session.placements:
+        theta, _pivot, dest = nest.transform_of(it, session.grid)
+        out.append((it.label, it.plate, round(theta, 4), round(float(dest[0]), 3), round(float(dest[1]), 3), it.tight))
+    return sorted(out)
+
+
+def test_project_saved_and_opened_again(workspace, tmp_path):
+    import shutil
+    from nemnest import gui
+    models = tmp_path / "models"
+    shutil.copytree(workspace["models"], models)
+    files = sorted(str(p) for p in models.iterdir())
+    s = gui.Session()
+    s.add_files(files + files[:2])                               # with two copies
+    s.layout(optimise=True, time_limit=20, gpu=False)
+    before, pictures = _where(s), [np.asarray(s.render(k, 3.0)) for k in range(s.n_plates)]
+
+    # saving a project writes that one file and leaves the folder alone
+    folder = tmp_path / "work"
+    folder.mkdir()
+    keep = folder / "plate_01.goo"
+    keep.write_bytes(b"a sliced file")
+    project = folder / "figure.json"
+    s.save_project(project)
+    assert sorted(p.name for p in folder.iterdir()) == ["figure.json", "plate_01.goo"] and keep.read_bytes() == b"a sliced file"
+    data = json.loads(project.read_text(encoding="utf-8"))
+    assert data["nemnest"]["kind"] == "project" and data["plates"][0]["preview"] is None
+
+    again = gui.Session(printer="elegoo-mars-2")                 # another printer on purpose: the project brings its own
+    report = again.load_project(project)
+    assert report == {"placed": len(files) + 2, "plates": s.n_plates, "missing": []}
+    assert _where(again) == before and again.printer["id"] == s.printer["id"] and again.gap == s.gap
+    assert all((np.asarray(again.render(k, 3.0)) == pictures[k]).all() for k in range(s.n_plates))
+    assert again.optimised and again.project == str(project)
+
+    # what was opened can be exported, and gives the same plates as the original session
+    a, b = tmp_path / "export_a", tmp_path / "export_b"
+    ea, eb = s.export(a), again.export(b)
+    assert (a / "plate_01.stl").read_bytes() == (b / "plate_01.stl").read_bytes()
+    assert [[(e["name"], e["rotation_z_deg"], e["center_mm"]) for e in p["parts"]] for p in ea["plates"]] == \
+           [[(e["name"], e["rotation_z_deg"], e["center_mm"]) for e in p["parts"]] for p in eb["plates"]]
+
+    # the layout.json of an export opens the same way, and so does one written before projects existed
+    third = gui.Session()
+    assert third.load_project(a / "layout.json")["placed"] == len(files) + 2 and _where(third) == before
+    old = json.loads((a / "layout.json").read_text(encoding="utf-8"))
+    old.pop("nemnest")
+    for plate in old["plates"]:
+        for e in plate["parts"]:
+            e.pop("file_rel")
+    (a / "old.json").write_text(json.dumps(old), encoding="utf-8")
+    assert _where(gui.Session()) == [] and gui.Session().load_project(a / "old.json")["missing"] == []
+
+    # removing a part after opening works as usual (the layout goes back to order of arrival)
+    again.remove([0])
+    again.layout()
+    assert len(again.placements) == len(files) + 1
+
+
+def test_project_follows_its_folder_and_reports_missing_files(workspace, tmp_path):
+    import shutil
+    from nemnest import gui
+    home = tmp_path / "figure"
+    shutil.copytree(workspace["models"], home / "stl")
+    s = gui.Session()
+    s.add_folder(home / "stl")
+    s.layout()
+    s.save_project(home / "figure.json")
+    before = _where(s)
+
+    moved = tmp_path / "elsewhere" / "figure"
+    moved.parent.mkdir()
+    shutil.move(str(home), str(moved))                           # the stored absolute paths no longer exist
+    opened = gui.Session()
+    assert opened.load_project(moved / "figure.json")["missing"] == [] and _where(opened) == before
+
+    gone = sorted((moved / "stl").iterdir())[:3]
+    for f in gone:
+        f.unlink()
+    partial = gui.Session()
+    report = partial.load_project(moved / "figure.json")
+    assert report["missing"] == sorted(f.name for f in gone) and report["placed"] == len(before) - 3
+    kept = [w for w in before if w[0] not in report["missing"]]
+    assert _where(partial) == kept                               # the others stay where they were
+
+    for bad, text in (("not json", "{"), ("other json", json.dumps({"hello": 1})), ("no parts", json.dumps({"plates": [{}], "printer": {"size_mm": [1, 2, 3]}}))):
+        f = tmp_path / (bad.replace(" ", "_") + ".json")
+        f.write_text(text, encoding="utf-8")
+        untouched = gui.Session()
+        untouched.add_folder(moved / "stl")
+        untouched.layout()
+        had = _where(untouched)
+        with pytest.raises(ValueError, match="not a nemnest project"):
+            untouched.load_project(f)
+        assert _where(untouched) == had                          # a bad file changes nothing
+    with pytest.raises(ValueError):
+        gui.Session().save_project(tmp_path / "empty.json")

@@ -168,6 +168,10 @@ TOOLS = [
                 "plates_dir": {"type": "string", "description": "Folder with the plate_NN.stl files."},
                 "plates": {"type": "array", "items": {"type": "integer"},
                            "description": "Plate numbers to slice. If omitted, all."},
+                "name": {"type": "string",
+                         "description": "Name for the print files instead of \"plate\": \"Trigger\" gives "
+                                        "Trigger_01.goo, Trigger_02.goo, ... (the number is the plate's). "
+                                        "The plate STLs keep their plate_NN names."},
                 "resin": {"type": "string",
                           "description": "Resin profile id or name (see list_resins): its exposure and motion "
                                          "settings override the printer's defaults. If omitted, the resin the "
@@ -285,6 +289,15 @@ def tool_list_resins(args):
     return {"configured": config.get("resin"), "resins": rows, "user_resins_dir": str(cfg.user_resins_dir())}
 
 
+def sliced_path(stl: Path, fmt: str, name=None) -> Path:
+    """Where the print file of a plate STL goes: next to it, as plate_NN.fmt,
+    or as <name>_NN.fmt when the user chose a name (same number as the plate)."""
+    if not name:
+        return stl.with_suffix("." + fmt)
+    number = stl.stem.rsplit("_", 1)[-1]
+    return stl.with_name(f"{cfg.file_stem(name)}_{number}.{fmt}")
+
+
 def tool_slice_plates(args):
     config = cfg.load_config()
     printer = printer_from(args, config)
@@ -313,6 +326,8 @@ def tool_slice_plates(args):
         stls = [s for s in stls if s.stem.split("_")[-1].isdigit() and int(s.stem.split("_")[-1]) in wanted]
     if not stls:
         raise ValueError(f"No plate_*.stl to slice in {plates_dir}")
+    if args.get("name"):
+        cfg.file_stem(args["name"])                       # refuse a bad name before slicing anything
     base = [exe,
             "--platform-size", ", ".join(str(v) for v in printer["size_mm"]),
             "--platform-resolution", ", ".join(str(v) for v in printer["resolution_px"])]
@@ -331,7 +346,7 @@ def tool_slice_plates(args):
             raise ValueError(f"{stl.name} does not fit the build volume: extent "
                              f"{[round(float(e), 2) for e in extent]} mm")
         del flat
-        out = stl.with_suffix("." + fmt)
+        out = sliced_path(stl, fmt, args.get("name"))
         # mslicer samples each layer at its bottom plane (the first one at
         # Z = 0, where it only sees what touches the plate exactly). Sinking
         # the plate by half a layer puts the sample at mid thickness, as the

@@ -53,6 +53,8 @@ It names the workflow run and the commit the file comes from, and fails for a fi
 
 When the window opens, the Windows and macOS programs ask GitHub whether there is a newer release (one request to the GitHub API, which sees your IP address and nemnest version like any website would; no files or settings are sent). If there is, a bar above the plate offers *Update and restart*: nemnest downloads the package for your computer, checks it, closes, swaps its files and opens the new version. Your settings, printer profiles and a `slicer` next to the program are kept.
 
+The bar's *What's new* button shows what the new version brings before you install it, and nemnest shows the notes once after an update (untick *Show this after each update* to stop that). They are always under the *What's new* button of the window, and in [CHANGELOG.md](src/nemnest/CHANGELOG.md).
+
 An update is installed only if the release is signed with the maintainer's key, which is kept offline and not on GitHub: a package that does not match its signed hash is refused. Turn the check off with `nemnest config --check-updates off` (or `"check_updates": false` in the config file). A Python install is shown the `pip` command instead.
 
 ## Install
@@ -102,7 +104,8 @@ A simple top view, one plate per screen, no 3D. Import STL files or a whole fold
 - Move between plates with the mouse wheel, the arrow keys or Page Up / Page Down.
 - After each import a short summary tells you how many parts were added and how many plates there are.
 - **Optimise** rearranges everything on as few plates as possible (rotation, height grouping and the minimum gap between parts are options; the gap, 0 to 20 mm, is remembered for next time, also by the command line and the MCP server), with a progress bar, the best result so far and a Cancel button that keeps the current layout.
-- **Export plates** writes the merged plate STLs, previews and `layout.json`; **Export and slice** also produces the print files.
+- **Export plates** writes the merged plate STLs, previews and `layout.json`; **Export and slice** also produces the print files. Before slicing it asks what to call them: `Trigger` gives `Trigger_01.goo`, `Trigger_02.goo`, …; leave it empty for `plate_01.goo`.
+- **Save project** and **Open project** keep a layout for later: same parts, same places, same printer and settings. A project is one JSON file, and the `layout.json` that every export writes opens the same way, so past exports are projects already. The STL files are looked for where they were and next to the project file; missing ones are left out and listed.
 - **Check slices** looks for islands in a sliced file and shows its layers: see [Checking the slices](#checking-the-slices).
 - Pick the printer and the resin profile from the two lists. **Printers and resins** opens both side by side: add, edit or delete your own printers and your [resin profiles](#resin-profiles).
 
@@ -123,6 +126,8 @@ nemnest arrange ./my_model/supported -o ./plates --optimize-height
 ```bash
 nemnest slice ./plates --exposure 2.5 --first-exposure 30
 ```
+
+`nemnest slice ./plates --name Trigger` calls the print files `Trigger_01.goo`, `Trigger_02.goo`, … instead of `plate_NN`. The number is the plate's; the plate STLs keep their names.
 
 `arrange` writes `plate_01.stl`, `plate_01.png`, ... and `layout.json` to the output folder. Existing `plate_NN.*` files there are replaced.
 
@@ -256,7 +261,7 @@ Reading the layers of sliced files is done by a small C function (`src/nemnest/_
 
 ### Releasing
 
-Push a `vX.Y.Z` tag: the release workflow builds and tests the Windows and macOS programs (including a rehearsal of the update swap) and attaches them to the release. Then sign it on the maintainer's computer, so that installed programs accept it as an update:
+Write the notes of the version in `src/nemnest/CHANGELOG.md` (a `## X.Y.Z (date)` section: the tests fail without it) and set `__version__`. Push a `vX.Y.Z` tag: the release workflow uses that section as the text of the release, builds and tests the Windows and macOS programs (including a rehearsal of the update swap) and attaches them to the release. Then sign it on the maintainer's computer, so that installed programs accept it as an update:
 
 ```bash
 python packaging/sign_release.py vX.Y.Z

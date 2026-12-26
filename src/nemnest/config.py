@@ -27,6 +27,8 @@ DEFAULTS = {
     "gui_import_summary": True,
     "island_min_mm2": 0.5,       # islands smaller than this are not reported by the slice check
     "check_updates": True,
+    "show_whats_new": True,      # the notes of a new version, once after an update
+    "last_version": None,        # the version that ran last, to know when it changed
     "slice_defaults": {},
     "goo_profile": {},
 }
@@ -142,6 +144,17 @@ def resolve_printer(ref=None, config: dict | None = None) -> dict:
         return _check_profile(profile, key)
     raise ValueError(f"Unknown printer \"{ref}\". Known printers: {', '.join(sorted(printers)) or 'none'}. "
                      f"Add a profile in {user_printers_dir()} or pass the plate size explicitly.")
+
+
+def file_stem(name) -> str:
+    """A name the user typed, made safe as the start of a file name: characters
+    that file systems refuse become underscores. Raises if nothing is left."""
+    import re
+    text = re.sub(r'[<>:"/\\|?*\x00-\x1f]+', "_", str(name)).strip(" ._")
+    text = re.sub(r"\s+", " ", text)[:60].strip(" ._")
+    if not text:
+        raise ValueError(f"\"{name}\" cannot be used as a file name.")
+    return text
 
 
 def profile_id(name: str, fallback: str = "profile") -> str:

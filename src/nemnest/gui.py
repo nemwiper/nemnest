@@ -525,12 +525,74 @@ def main(argv=None) -> int:
         ttk.Button(frame, text="Cancel", command=win.destroy).pack(side="right", padx=6)
         win.grab_set()
 
+    def ask_slice_name(folder):
+        """Ask how to call the print files. Returns the name ("" = keep plate_NN), or None if cancelled."""
+        win = tk.Toplevel(root)
+        win.title("Name of the print files")
+        win.transient(root)
+        win.resizable(False, False)
+        frame = ttk.Frame(win, padding=14)
+        frame.pack()
+        ttk.Label(frame, text="Name for the print files").grid(row=0, column=0, sticky="w", padx=(0, 10))
+        start = state.get("slice_name")
+        if start is None:
+            start = Path(folder).name                      # the folder is usually named after the figure
+        var = tk.StringVar(value=start)
+        entry = ttk.Entry(frame, width=30, textvariable=var)
+        entry.grid(row=0, column=1, sticky="w")
+        preview = tk.StringVar()
+        ttk.Label(frame, textvariable=preview, foreground="#666").grid(row=1, column=0, columnspan=2, sticky="w", pady=(8, 10))
+        fmt = (session.printer.get("formats") or ["goo"])[0]
+        answer = {"name": None}
+
+        def show(*_):
+            text = var.get().strip()
+            if not text:
+                preview.set(f"Empty: the files are called plate_01.{fmt}, plate_02.{fmt}, …")
+                return
+            try:
+                stem = cfg.file_stem(text)
+                preview.set(f"The files will be called {stem}_01.{fmt}, {stem}_02.{fmt}, …")
+            except ValueError:
+                preview.set("This cannot be used as a file name.")
+
+        def accept(_event=None):
+            text = var.get().strip()
+            if text:
+                try:
+                    text = cfg.file_stem(text)
+                except ValueError as exc:
+                    messagebox.showerror("nemnest", str(exc), parent=win)
+                    return
+            answer["name"] = text
+            state["slice_name"] = text
+            win.destroy()
+        var.trace_add("write", show)
+        show()
+        row = ttk.Frame(frame)
+        row.grid(row=2, column=0, columnspan=2, sticky="e")
+        ttk.Button(row, text="Cancel", command=win.destroy).pack(side="left", padx=6)
+        ttk.Button(row, text="Slice", command=accept).pack(side="left")
+        win.bind("<Return>", accept)
+        win.bind("<Escape>", lambda _e: win.destroy())
+        centre(win)
+        entry.focus_set()
+        entry.selection_range(0, "end")
+        win.grab_set()
+        root.wait_window(win)
+        return answer["name"]
+
     def export(slice_too=False):
         if not session.placements:
             return
         folder = filedialog.askdirectory(title="Folder for the plate files (existing plate_NN files are replaced)")
         if not folder:
             return
+        name = None
+        if slice_too:
+            name = ask_slice_name(folder)
+            if name is None:                               # cancelled
+                return
 
         def work():
             result = session.export(folder)
@@ -538,6 +600,8 @@ def main(argv=None) -> int:
             if slice_too:
                 from . import server
                 args = {"plates_dir": folder, "printer": session.printer}
+                if name:
+                    args["name"] = name
                 if session.resin:
                     args["resin"] = session.resin
                 sliced = server.tool_slice_plates(args)
@@ -550,7 +614,8 @@ def main(argv=None) -> int:
             text = f"{result['plates_count']} plates written to\n{folder}"
             if sliced:
                 total = sum((s["profile_applied"] or {}).get("printing_time_s", 0) for s in sliced["sliced"])
-                text += f"\n\n{len(sliced['sliced'])} print files ({sliced['format']})"
+                names = [Path(s["output"]).name for s in sliced["sliced"]]
+                text += f"\n\n{len(names)} print files: {names[0]}" + (f" … {names[-1]}" if len(names) > 1 else "")
                 used = sliced.get("settings", {})
                 text += f"\nResin: {sliced.get('resin') or 'printer defaults'}"
                 if "exposure_time_s" in used:

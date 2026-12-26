@@ -98,6 +98,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("plates_dir", help="folder with the plate_NN.stl files")
     _plate_args(p)
     p.add_argument("--plates", nargs="+", type=int, help="plate numbers (default: all)")
+    p.add_argument("--name", help="name for the print files instead of \"plate\": Trigger gives Trigger_01.goo, ...")
     p.add_argument("--resin", help="resin profile id or name (default: the configured one, if any)")
     p.add_argument("--format", choices=["goo", "ctb", "nanodlp"])
     p.add_argument("--layer-height", type=float, dest="layer_height_mm", metavar="MM")
@@ -219,7 +220,7 @@ def cmd_export(ns, server):
 
 def cmd_slice(ns, server):
     args = _common(ns, {"plates_dir": ns.plates_dir})
-    for key in ("plates", "resin", "format", "layer_height_mm", "exposure_time_s", "first_exposure_time_s",
+    for key in ("plates", "name", "resin", "format", "layer_height_mm", "exposure_time_s", "first_exposure_time_s",
                 "first_layers", "transition_layers", "wait_before_cure_s"):
         if getattr(ns, key) is not None:
             args[key] = getattr(ns, key)

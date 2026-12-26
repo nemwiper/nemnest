@@ -144,6 +144,17 @@ def resolve_printer(ref=None, config: dict | None = None) -> dict:
                      f"Add a profile in {user_printers_dir()} or pass the plate size explicitly.")
 
 
+def file_stem(name) -> str:
+    """A name the user typed, made safe as the start of a file name: characters
+    that file systems refuse become underscores. Raises if nothing is left."""
+    import re
+    text = re.sub(r'[<>:"/\\|?*\x00-\x1f]+', "_", str(name)).strip(" ._")
+    text = re.sub(r"\s+", " ", text)[:60].strip(" ._")
+    if not text:
+        raise ValueError(f"\"{name}\" cannot be used as a file name.")
+    return text
+
+
 def profile_id(name: str, fallback: str = "profile") -> str:
     """File-name-safe id made from a display name."""
     import re

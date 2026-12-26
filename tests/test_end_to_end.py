@@ -484,3 +484,22 @@ def test_part_that_only_fits_turned_is_turned_not_refused(workspace, tmp_path):
             xy = nest.move_tris(e["file"], e["rotation_z_deg"], e["pivot_mm"], e["center_mm"], e["z_min_mm"])[:, :, :2]
             lo, hi = xy.reshape(-1, 2).min(0), xy.reshape(-1, 2).max(0)
             assert lo[0] >= -50.06 and hi[0] <= 50.06 and lo[1] >= -30.06 and hi[1] <= 30.06, e["name"]
+
+
+def test_print_files_can_be_named(tmp_path):
+    from nemnest import server
+    stl = tmp_path / "plate_03.stl"
+    assert server.sliced_path(stl, "goo") == tmp_path / "plate_03.goo"
+    assert server.sliced_path(stl, "goo", "") == tmp_path / "plate_03.goo"
+    assert server.sliced_path(stl, "goo", "Trigger") == tmp_path / "Trigger_03.goo"
+    assert server.sliced_path(tmp_path / "plate_12.stl", "ctb", "  Nova v2 ") == tmp_path / "Nova v2_12.ctb"
+    assert cfg.file_stem('a/b\\c:d*e?"f<g>h|i') == "a_b_c_d_e_f_g_h_i"
+    assert cfg.file_stem("..Sothis..") == "Sothis" and len(cfg.file_stem("x" * 200)) == 60
+    for bad in ("", "   ", "...", "///"):
+        with pytest.raises(ValueError):
+            cfg.file_stem(bad)
+    # a bad name is refused before anything is sliced, even with no slicer at all
+    (tmp_path / "plate_01.stl").write_bytes(b"x")
+    with pytest.raises((ValueError, RuntimeError)) as err:
+        server.tool_slice_plates({"plates_dir": str(tmp_path), "name": "///", "format": "goo"})
+    assert "file name" in str(err.value) or "mslicer" in str(err.value)

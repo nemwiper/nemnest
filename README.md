@@ -102,7 +102,7 @@ A simple top view, one plate per screen, no 3D. Import STL files or a whole fold
 - Move between plates with the mouse wheel, the arrow keys or Page Up / Page Down.
 - After each import a short summary tells you how many parts were added and how many plates there are.
 - **Optimise** rearranges everything on as few plates as possible (rotation, height grouping and the minimum gap between parts are options; the gap, 0 to 20 mm, is remembered for next time, also by the command line and the MCP server), with a progress bar, the best result so far and a Cancel button that keeps the current layout.
-- **Export plates** writes the merged plate STLs, previews and `layout.json`; **Export and slice** also produces the print files.
+- **Export plates** writes the merged plate STLs, previews and `layout.json`; **Export and slice** also produces the print files. Before slicing it asks what to call them: `Trigger` gives `Trigger_01.goo`, `Trigger_02.goo`, …; leave it empty for `plate_01.goo`.
 - **Check slices** looks for islands in a sliced file and shows its layers: see [Checking the slices](#checking-the-slices).
 - Pick the printer and the resin profile from the two lists. **Printers and resins** opens both side by side: add, edit or delete your own printers and your [resin profiles](#resin-profiles).
 
@@ -123,6 +123,8 @@ nemnest arrange ./my_model/supported -o ./plates --optimize-height
 ```bash
 nemnest slice ./plates --exposure 2.5 --first-exposure 30
 ```
+
+`nemnest slice ./plates --name Trigger` calls the print files `Trigger_01.goo`, `Trigger_02.goo`, … instead of `plate_NN`. The number is the plate's; the plate STLs keep their names.
 
 `arrange` writes `plate_01.stl`, `plate_01.png`, ... and `layout.json` to the output folder. Existing `plate_NN.*` files there are replaced.
 

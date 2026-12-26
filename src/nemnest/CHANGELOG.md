@@ -3,7 +3,7 @@
 The newest version comes first. The window shows these notes when an update
 is offered and once after it has been installed.
 
-## 0.3.2 (unreleased)
+## 0.3.2 (2026-12-26)
 
 - **Name your print files.** *Export and slice* asks for a name: the sliced files become `Name_01.goo`, `Name_02.goo` and so on, instead of `plate_01.goo`. Leave it empty to keep the old names. From the command line: `nemnest slice --name`.
 - **Projects.** *Save project* stores the parts, their plates and positions, the printer and the resin in one file; *Open project* brings them back exactly as they were. The `layout.json` of any earlier export opens as a project too.

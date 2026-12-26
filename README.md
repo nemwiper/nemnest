@@ -103,6 +103,7 @@ A simple top view, one plate per screen, no 3D. Import STL files or a whole fold
 - After each import a short summary tells you how many parts were added and how many plates there are.
 - **Optimise** rearranges everything on as few plates as possible (rotation, height grouping and the minimum gap between parts are options; the gap, 0 to 20 mm, is remembered for next time, also by the command line and the MCP server), with a progress bar, the best result so far and a Cancel button that keeps the current layout.
 - **Export plates** writes the merged plate STLs, previews and `layout.json`; **Export and slice** also produces the print files. Before slicing it asks what to call them: `Trigger` gives `Trigger_01.goo`, `Trigger_02.goo`, …; leave it empty for `plate_01.goo`.
+- **Save project** and **Open project** keep a layout for later: same parts, same places, same printer and settings. A project is one JSON file, and the `layout.json` that every export writes opens the same way, so past exports are projects already. The STL files are looked for where they were and next to the project file; missing ones are left out and listed.
 - **Check slices** looks for islands in a sliced file and shows its layers: see [Checking the slices](#checking-the-slices).
 - Pick the printer and the resin profile from the two lists. **Printers and resins** opens both side by side: add, edit or delete your own printers and your [resin profiles](#resin-profiles).
 

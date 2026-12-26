@@ -1262,17 +1262,47 @@ def arrange(folder, output_dir, printer, gap=2.0, edge=1.0, rotation_step=45.0,
                         unplaceable=unplaceable, too_tall=too_tall, load_s=t_load, write_stl=write_stl)
 
 
+def grid_for(plate_w, plate_d, res, gap, edge) -> dict:
+    """The placement grid `pack` uses for these settings (origin, pitch, growth, size)."""
+    g = int(math.ceil(gap / 2 / res - 1e-9))
+    inset = edge - g * res
+    return dict(gx0=-plate_w / 2 + inset, gy0=-plate_d / 2 + inset, res=res, grow=g,
+                hg=int(math.floor((plate_d - 2 * inset) / res + 1e-9)),
+                wg=int(math.floor((plate_w - 2 * inset) / res + 1e-9)))
+
+
+def placement_from_entry(part: Part, entry: dict, plate: int, grid) -> Placement:
+    """A placement rebuilt from a layout.json entry: same rotation and same
+    position on the plate. It can be drawn and exported; the footprint used
+    during a search is not rebuilt (a new search places everything again)."""
+    cx, cy = entry["center_mm"]
+    return Placement(part, entry["name"], plate, float(entry["rotation_z_deg"]), 0, 0, (0, 0), (0, 0),
+                     (float(cx) - grid["gx0"], float(cy) - grid["gy0"]), bool(entry.get("tight", False)), None)
+
+
 def write_layout(output_dir, printer, placements, n_plates, grid, settings, models=None,
-                 unplaceable=(), too_tall=(), load_s=0.0, write_stl=True) -> dict:
+                 unplaceable=(), too_tall=(), load_s=0.0, write_stl=True, json_path=None, extra=None) -> dict:
     """Write previews, layout.json and (optionally) the merged plate STLs of a
-    placement computed by `pack`."""
+    placement computed by `pack`.
+
+    With `json_path` only that file is written, as a project to open again:
+    no previews, no STLs, and nothing else in its folder is touched. `extra`
+    is merged into the file."""
     plate_w, plate_d, _plate_h = printer["size_mm"]
-    out = Path(output_dir)
+    project_only = json_path is not None
+    out = Path(json_path).parent if project_only else Path(output_dir)
     out.mkdir(parents=True, exist_ok=True)
-    # only files this tool writes (plate_NN.ext): anything else is left alone
-    for old in out.glob("plate_*.*"):
-        if re.fullmatch(r"plate_\d+\.(stl|png|goo|ctb|nanodlp)", old.name):
-            old.unlink()
+    if not project_only:
+        # only files this tool writes (plate_NN.ext): anything else is left alone
+        for old in out.glob("plate_*.*"):
+            if re.fullmatch(r"plate_\d+\.(stl|png|goo|ctb|nanodlp)", old.name):
+                old.unlink()
+
+    def relative(path):
+        try:                                  # lets the project follow its folder when both are moved
+            return Path(os.path.relpath(path, out)).as_posix()
+        except ValueError:                    # another drive
+            return None
     def clearance(it):
         theta, _c, dest = transform_of(it, grid)
         lo, hi = hull_extent(it.part, theta)
@@ -1284,7 +1314,8 @@ def write_layout(output_dir, printer, placements, n_plates, grid, settings, mode
         items = [it for it in placements if it.plate == k]
         stl = out / f"plate_{k + 1:02d}.stl"
         png = out / f"plate_{k + 1:02d}.png"
-        write_preview(png, items, grid, plate_w, plate_d)
+        if not project_only:
+            write_preview(png, items, grid, plate_w, plate_d)
         entries = []
         for n, it in enumerate(items):
             theta, pivot, dest = transform_of(it, grid)
@@ -1292,6 +1323,7 @@ def write_layout(output_dir, printer, placements, n_plates, grid, settings, mode
                 "n": n + 1,
                 "name": it.label,
                 "file": it.part.path,
+                "file_rel": relative(it.part.path),
                 "rotation_z_deg": theta,
                 "center_mm": [round(float(dest[0]), 4), round(float(dest[1]), 4)],
                 "pivot_mm": [float(pivot[0]), float(pivot[1])],
@@ -1300,23 +1332,24 @@ def write_layout(output_dir, printer, placements, n_plates, grid, settings, mode
                 "edge_clearance_mm": clearance(it),
                 "tight": it.tight,
             })
-        if write_stl:
+        if write_stl and not project_only:
             write_plate_entries(stl, entries)
         fill = sum(it.part.body_area for it in items) / (plate_w * plate_d)
         plates.append({
             "plate": k + 1,
-            "stl": str(stl) if write_stl else None,
-            "preview": str(png),
+            "stl": str(stl) if write_stl and not project_only else None,
+            "preview": None if project_only else str(png),
             "parts": entries,
             "fill": round(fill, 3),
-            "max_height_mm": round(max(it.part.size[2] for it in items), 2),
+            "max_height_mm": round(max((it.part.size[2] for it in items), default=0.0), 2),
         })
     result = {
+        "nemnest": {"version": _version(), "kind": "project" if project_only else "export"},
         "printer": printer,
         "settings": settings,
         "models": len(placements) if models is None else models,
         "plates_count": n_plates,
-        "height_sum_mm": round(sum(max(it.part.size[2] for it in placements if it.plate == k)
+        "height_sum_mm": round(sum(max((it.part.size[2] for it in placements if it.plate == k), default=0.0)
                                    for k in range(n_plates)), 1),
         "placed": len(placements),
         "area_lower_bound": grid.get("lower_bound"),
@@ -1327,9 +1360,15 @@ def write_layout(output_dir, printer, placements, n_plates, grid, settings, mode
         "does_not_fit": list(unplaceable),
         "turned_to_fit": grid.get("turned", []),
         "too_tall": list(too_tall),
+        **(extra or {}),
     }
-    (out / "layout.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
+    Path(json_path if project_only else out / "layout.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
     return result
+
+
+def _version() -> str:
+    from . import __version__
+    return __version__
 
 
 def scan(folder, printer, res=0.5, exclude=None, workers=None) -> dict:

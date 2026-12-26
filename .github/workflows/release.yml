@@ -150,6 +150,7 @@ jobs:
     needs: [windows, macos]
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           path: dist
@@ -157,6 +158,9 @@ jobs:
       - name: Attach to the release
         env:
           GH_TOKEN: ${{ github.token }}
+        # the text of the release is this version's section of the changelog:
+        # installed programs show it when they offer the update
         run: |
+          PYTHONPATH=src python3 -m nemnest.changelog "$GITHUB_REF_NAME" > notes.md
           gh release create "$GITHUB_REF_NAME" dist/*.zip --repo "$GITHUB_REPOSITORY" \
-            --title "nemnest $GITHUB_REF_NAME" --generate-notes
+            --title "nemnest $GITHUB_REF_NAME" --notes-file notes.md

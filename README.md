@@ -53,6 +53,8 @@ It names the workflow run and the commit the file comes from, and fails for a fi
 
 When the window opens, the Windows and macOS programs ask GitHub whether there is a newer release (one request to the GitHub API, which sees your IP address and nemnest version like any website would; no files or settings are sent). If there is, a bar above the plate offers *Update and restart*: nemnest downloads the package for your computer, checks it, closes, swaps its files and opens the new version. Your settings, printer profiles and a `slicer` next to the program are kept.
 
+The bar's *What's new* button shows what the new version brings before you install it, and nemnest shows the notes once after an update (untick *Show this after each update* to stop that). They are always under the *What's new* button of the window, and in [CHANGELOG.md](src/nemnest/CHANGELOG.md).
+
 An update is installed only if the release is signed with the maintainer's key, which is kept offline and not on GitHub: a package that does not match its signed hash is refused. Turn the check off with `nemnest config --check-updates off` (or `"check_updates": false` in the config file). A Python install is shown the `pip` command instead.
 
 ## Install
@@ -259,7 +261,7 @@ Reading the layers of sliced files is done by a small C function (`src/nemnest/_
 
 ### Releasing
 
-Push a `vX.Y.Z` tag: the release workflow builds and tests the Windows and macOS programs (including a rehearsal of the update swap) and attaches them to the release. Then sign it on the maintainer's computer, so that installed programs accept it as an update:
+Write the notes of the version in `src/nemnest/CHANGELOG.md` (a `## X.Y.Z (date)` section: the tests fail without it) and set `__version__`. Push a `vX.Y.Z` tag: the release workflow uses that section as the text of the release, builds and tests the Windows and macOS programs (including a rehearsal of the update swap) and attaches them to the release. Then sign it on the maintainer's computer, so that installed programs accept it as an update:
 
 ```bash
 python packaging/sign_release.py vX.Y.Z

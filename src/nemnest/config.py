@@ -27,6 +27,8 @@ DEFAULTS = {
     "gui_import_summary": True,
     "island_min_mm2": 0.5,       # islands smaller than this are not reported by the slice check
     "check_updates": True,
+    "show_whats_new": True,      # the notes of a new version, once after an update
+    "last_version": None,        # the version that ran last, to know when it changed
     "slice_defaults": {},
     "goo_profile": {},
 }

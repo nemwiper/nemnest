@@ -15,7 +15,7 @@ import re
 import threading
 from pathlib import Path
 
-from . import __version__, config as cfg, nest
+from . import __version__, changelog, config as cfg, nest
 
 HINT = "Add STL files to start"
 HINT_DROP = "Drop STL files or folders here"
@@ -33,6 +33,91 @@ def progress_fraction(info: dict) -> float:
     share = min(1.0, info["phase_elapsed"] / max(info["phase_limit"], 1e-6))
     return {"placing": 0.45 * info["attempt"] / info["attempts"], "pairing": 0.45 + 0.25 * share,
             "height": 0.70 + 0.25 * share, "rafts": 0.97}.get(info["phase"], 0.0)
+
+
+def news_to_show(config: dict, existing_user: bool, version: str = __version__) -> list:
+    """The changelog sections to show when this version starts for the first
+    time: everything since the version that ran last. Nothing on a first
+    install, after a downgrade, or if the user turned the notes off."""
+    last = config.get("last_version")
+    if last == version or not config.get("show_whats_new", True):
+        return []
+    if not last:
+        return changelog.since(None, version) if existing_user else []
+    return changelog.since(last, version)
+
+
+def fill_notes(text, markdown: str) -> None:
+    """Write simple Markdown (## headings, - bullets, **bold**, *italic*,
+    `code`) into a Tk Text widget as formatted text, never as markup."""
+    for line in markdown.strip().splitlines():
+        line = line.rstrip()
+        if line.startswith("#"):
+            text.insert("end", line.lstrip("#").strip() + "\n", "heading")
+            continue
+        tag = ()
+        if line.lstrip().startswith(("- ", "* ")):
+            line, tag = "\u2022  " + line.lstrip()[2:], ("bullet",)
+        for piece in re.split(r"(\*\*.+?\*\*|\*.+?\*|`.+?`)", line):
+            if len(piece) > 4 and piece.startswith("**") and piece.endswith("**"):
+                text.insert("end", piece[2:-2], tag + ("bold",))
+            elif len(piece) > 2 and piece[0] == piece[-1] == "*":
+                text.insert("end", piece[1:-1], tag + ("italic",))
+            elif len(piece) > 2 and piece[0] == piece[-1] == "`":
+                text.insert("end", piece[1:-1], tag + ("code",))
+            else:
+                text.insert("end", piece, tag)
+        text.insert("end", "\n", tag)
+
+
+def notes_window(root, tk, ttk, centre, title: str, lead: str, markdown: str, url: str | None = None,
+                 toggle=None):
+    """A window with release notes. `url` adds a button that opens the release
+    page; `toggle` = (label, initial, callback) adds a checkbox."""
+    import tkinter.font as tkfont
+    import webbrowser
+
+    win = tk.Toplevel(root)
+    win.title(title)
+    win.transient(root)
+    win.minsize(420, 260)
+    frame = ttk.Frame(win, padding=14)
+    frame.pack(fill="both", expand=True)
+    base = tkfont.nametofont("TkDefaultFont")
+    size = abs(int(base.cget("size"))) or 9
+    family = base.cget("family")
+    ttk.Label(frame, text=lead, font=(family, size + 3, "bold")).pack(anchor="w", pady=(0, 8))
+
+    foot = ttk.Frame(frame)
+    foot.pack(side="bottom", fill="x", pady=(10, 0))
+    if toggle:
+        label, initial, changed = toggle
+        var = tk.BooleanVar(value=initial)
+        ttk.Checkbutton(foot, text=label, variable=var, command=lambda: changed(var.get())).pack(side="left")
+    close = ttk.Button(foot, text="Close", command=win.destroy)
+    close.pack(side="right")
+    if url:
+        ttk.Button(foot, text="Open on GitHub", command=lambda: webbrowser.open(url)).pack(side="right", padx=6)
+
+    holder = ttk.Frame(frame)
+    holder.pack(fill="both", expand=True)
+    scroll = ttk.Scrollbar(holder, orient="vertical")
+    scroll.pack(side="right", fill="y")
+    text = tk.Text(holder, width=72, height=18, wrap="word", relief="flat", borderwidth=0, padx=10, pady=8,
+                   font=(family, size), yscrollcommand=scroll.set, cursor="arrow")
+    text.pack(side="left", fill="both", expand=True)
+    scroll.config(command=text.yview)
+    text.tag_configure("heading", font=(family, size + 2, "bold"), spacing1=12, spacing3=4)
+    text.tag_configure("bold", font=(family, size, "bold"))
+    text.tag_configure("italic", font=(family, size, "italic"))
+    text.tag_configure("code", font=("Consolas" if os.name == "nt" else "Menlo", size))
+    text.tag_configure("bullet", lmargin1=6, lmargin2=22, spacing1=2, spacing3=4)
+    fill_notes(text, markdown)
+    text.configure(state="disabled")
+    win.bind("<Escape>", lambda _e: win.destroy())
+    close.focus_set()
+    centre(win)
+    return win
 
 
 class Session:
@@ -1062,6 +1147,35 @@ def main(argv=None) -> int:
     buttons["open_project"] = ttk.Button(bar2, text="Open project…", command=open_project)
     buttons["open_project"].pack(side="right", padx=6)
 
+    def whats_new():
+        parts = changelog.upto(__version__)       # not the notes of a version still in the making
+        if not parts:
+            messagebox.showinfo("nemnest", "The notes of the versions are not in this installation.")
+            return
+        notes_window(root, tk, ttk, centre, "What's new", f"nemnest {__version__}", changelog.as_text(parts),
+                     url="https://github.com/nemwiper/nemnest/releases")
+    buttons["news"] = ttk.Button(bar2, text="What's new", command=whats_new)
+    buttons["news"].pack(side="right", padx=(0, 6))
+
+    def greet_after_update():
+        try:
+            had_config = cfg.config_path().is_file()
+            parts = news_to_show(session.config, had_config)
+            if session.config.get("last_version") != __version__:
+                session.config["last_version"] = __version__
+                cfg.save_config({"last_version": __version__})
+        except Exception:
+            return                          # never in the way of opening the window
+        if not parts:
+            return
+
+        def keep(on):
+            session.config["show_whats_new"] = on
+            cfg.save_config({"show_whats_new": on})
+        notes_window(root, tk, ttk, centre, "nemnest was updated", f"What's new in nemnest {__version__}",
+                     changelog.as_text(parts) if len(parts) > 1 else parts[0]["notes"],
+                     toggle=("Show this after each update", True, keep))
+
 
     # ---- plate navigation: wheel, arrows, page keys
     def wheel(event):
@@ -1099,6 +1213,7 @@ def main(argv=None) -> int:
     canvas.bind("<Configure>", resized)
 
     setup_updates(root, tk, ttk, messagebox, body, state, centre)
+    root.after(600, greet_after_update)
 
     projects = [p for p in (argv or []) if str(p).lower().endswith(".json")]
     if projects:
@@ -1153,9 +1268,15 @@ def setup_updates(root, tk, ttk, messagebox, body, state, centre):
                         f"pip install --upgrade git+https://github.com/{update.REPO}@{tag}")
         else:
             message.set(f"nemnest {tag} is available (you have {__version__}).")
-        ttk.Button(buttons, text="What's new", command=lambda: webbrowser.open(rel["url"])).pack(side="left", padx=4)
+        ttk.Button(buttons, text=f"What's new in {tag}", command=lambda: news(rel)).pack(side="left", padx=4)
         ttk.Button(buttons, text="Not now", command=banner.pack_forget).pack(side="left", padx=4)
         banner.pack(side="top", fill="x", before=body)
+
+    def news(rel):
+        if not rel.get("notes", "").strip():
+            webbrowser.open(rel["url"])
+            return
+        notes_window(root, tk, ttk, centre, "What's new", f"nemnest {rel['tag']}", rel["notes"], url=rel["url"])
 
     def install(rel):
         if state["busy"]:

@@ -98,6 +98,99 @@ def _read_stl(path) -> np.ndarray:
     return arr.reshape(-1, 3, 3)
 
 
+def apply_trim(tris: np.ndarray, trim) -> np.ndarray:
+    """The triangles turned by trim[0] degrees about the model's origin, with
+    everything outside the box (x0, x1, y0, y1) = trim[1:] pushed onto its
+    side. What is pushed keeps no width, so the slicer prints nothing there,
+    and the mesh stays closed: this is how a raft that is a little larger than
+    the plate is cut at the plate edge."""
+    angle, x0, x1, y0, y1 = (float(v) for v in trim)
+    tris = np.asarray(tris, dtype=np.float64).copy()
+    c, s = math.cos(math.radians(angle)), math.sin(math.radians(angle))
+    x = tris[:, :, 0] * c - tris[:, :, 1] * s
+    y = tris[:, :, 0] * s + tris[:, :, 1] * c
+    tris[:, :, 0] = np.clip(x, x0, x1)
+    tris[:, :, 1] = np.clip(y, y0, y1)
+    return tris
+
+
+def load_model(path, trim=None) -> np.ndarray:
+    """The triangles of a part: the STL file, trimmed if the part is (see apply_trim)."""
+    tris = load_stl(path)
+    return tris if trim is None else apply_trim(tris, trim).astype(np.float32)
+
+
+def trim_offer(path, plate_w: float, plate_d: float, max_cut_mm: float = 5.0, step_mm: float = 0.25,
+               angle_step: float = 0.1) -> dict | None:
+    """For a part too large for the plate at any angle: the way to put it on
+    the plate that loses the least, or None if too much would be lost.
+
+    It looks for the angle at which everything that rises above some height
+    fits, taking the lowest such height (at most `max_cut_mm`): typically the
+    raft sticks out while the supports and the model are inside. Returns
+    {"trim": (angle, x0, x1, y0, y1) for apply_trim, "angle_deg",
+     "cut_below_mm": only material lower than this is touched,
+     "overhang_mm": how far the part reaches past the plate edge,
+     "outside_mm2", "outside_share": footprint that is cut off}."""
+    tris = load_stl(path)
+    z0 = float(tris[:, :, 2].min())
+    top = tris[:, :, 2].max(axis=1) - z0
+    levels = [float(v) for v in np.arange(0.0, max_cut_mm + 1e-9, step_mm)]
+    hulls = []
+    for h in levels:
+        pts = tris[top > h][:, :, :2].reshape(-1, 2).astype(np.float64) if h > 0 else \
+            tris[:, :, :2].reshape(-1, 2).astype(np.float64)
+        if len(pts) < 3:
+            break
+        try:
+            hulls.append(pts[ConvexHull(pts).vertices])
+        except Exception:
+            break
+    if len(hulls) < 2:
+        return None
+    best = None
+    for a in np.arange(0.0, 180.0, angle_step):
+        c, s = math.cos(math.radians(a)), math.sin(math.radians(a))
+        ext = []
+        for hull in hulls:
+            x = hull[:, 0] * c - hull[:, 1] * s
+            y = hull[:, 0] * s + hull[:, 1] * c
+            ext.append((x.min(), x.max(), y.min(), y.max()))
+        k = next((k for k, e in enumerate(ext) if e[1] - e[0] <= plate_w and e[3] - e[2] <= plate_d), None)
+        if k is None:
+            continue
+        over = max(0.0, ext[0][1] - ext[0][0] - plate_w) + max(0.0, ext[0][3] - ext[0][2] - plate_d)
+        if best is None or (k, over) < best[0]:
+            best = ((k, over), float(a), ext[0], ext[k])
+    if best is None or best[0][0] == 0:
+        return None                    # nothing fits low enough, or it fits whole
+    (k, _over), angle, full, fit = best
+    box, overhang = [], 0.0
+    for lo, hi, flo, fhi, size in ((full[0], full[1], fit[0], fit[1], plate_w), (full[2], full[3], fit[2], fit[3], plate_d)):
+        # keep all that must fit, and as much of the rest as possible
+        start = min(max((lo + hi) / 2 - size / 2, fhi - size), flo)
+        box += [start, start + size]
+        overhang = max(overhang, start - lo, hi - (start + size))
+    c, s = math.cos(math.radians(angle)), math.sin(math.radians(angle))
+    x = tris[:, :, 0] * c - tris[:, :, 1] * s
+    y = tris[:, :, 0] * s + tris[:, :, 1] * c
+    out = ((x < box[0]) | (x > box[1]) | (y < box[2]) | (y > box[3])).any(axis=1)
+    outside = 0.0
+    if out.any():
+        fine = 0.1
+        xy = np.stack([x[out], y[out]], axis=2).astype(np.float64)
+        mask, origin = rasterize(xy, fine)
+        px = origin[0] + (np.arange(mask.shape[1]) + 0.5) * fine
+        py = origin[1] + (np.arange(mask.shape[0]) + 0.5) * fine
+        inside = ((py >= box[2]) & (py <= box[3]))[:, None] & ((px >= box[0]) & (px <= box[1]))[None, :]
+        outside = float((mask & ~inside).sum()) * fine * fine
+    whole, _ = rasterize(tris[:, :, :2].astype(np.float64), 0.5)
+    area = float(whole.sum()) * 0.25
+    return {"trim": (round(angle, 3), *(round(float(v), 4) for v in box)), "angle_deg": round(angle, 2),
+            "cut_below_mm": levels[k], "overhang_mm": round(float(overhang), 2),
+            "outside_mm2": round(outside, 1), "outside_share": round(outside / area, 5) if area else 0.0}
+
+
 def _records(tris: np.ndarray) -> np.ndarray:
     rec = np.zeros(len(tris), dtype=STL_REC)
     n = np.cross(tris[:, 1] - tris[:, 0], tris[:, 2] - tris[:, 0])
@@ -130,6 +223,7 @@ class Part:
     hull: np.ndarray     # exact convex hull in XY (model coordinates)
     body: np.ndarray     # footprint without the raft (same grid as mask)
     body_area: float
+    trim: tuple | None = None   # the part is the file after apply_trim(trim): turned, raft cut at the plate edge
 
     @property
     def center(self) -> np.ndarray:
@@ -171,27 +265,28 @@ def rasterize(xy: np.ndarray, res: float, frame=None):
     return mask, mn - pad * res
 
 
-def cache_file(path, res: float, raft_height: float) -> Path:
+def cache_file(path, res: float, raft_height: float, trim=None) -> Path:
     path = str(Path(path).resolve())
     st = os.stat(path)
-    key = hashlib.sha1("|".join(map(str, (path, st.st_size, st.st_mtime_ns, res, raft_height,
-                                          CACHE_VERSION))).encode()).hexdigest()
+    key = hashlib.sha1("|".join(map(str, (path, st.st_size, st.st_mtime_ns, res, raft_height, CACHE_VERSION)
+                                    + ((tuple(float(v) for v in trim),) if trim else ()))).encode()).hexdigest()
     return CACHE_DIR / f"{key}.npz"
 
 
 def _load_job(job):
-    return load_part(*job)
+    return load_part(*job[:4], trim=job[4] if len(job) > 4 else None)
 
 
 def load_parts(jobs, workers: int | None = None) -> list:
-    """Load several footprints; `jobs` = [(path, res, name, raft_height), ...].
+    """Load several footprints; `jobs` = [(path, res, name, raft_height), ...],
+    with the part's trim as an optional fifth item.
 
     Files not yet in the cache are processed in parallel across several
     processes (largest first, to balance the load); if the pool fails to start
     we fall back to loading them sequentially. The output order matches
     `jobs`."""
     out: list = [None] * len(jobs)
-    cold = [k for k, j in enumerate(jobs) if not cache_file(j[0], j[1], j[3]).is_file()]
+    cold = [k for k, j in enumerate(jobs) if not cache_file(j[0], j[1], j[3], j[4] if len(j) > 4 else None).is_file()]
     if workers is None:
         workers = max(1, min(6, (os.cpu_count() or 2) - 2))
     workers = min(workers, len(cold))
@@ -205,16 +300,18 @@ def load_parts(jobs, workers: int | None = None) -> list:
             pass   # pool unavailable or interrupted: the missing ones are loaded below
     for k, job in enumerate(jobs):
         if out[k] is None:
-            out[k] = load_part(*job)
+            out[k] = _load_job(job)
     return out
 
 
 def load_part(path, res: float, name: str | None = None, raft_height: float = 0.0,
-              use_cache: bool = True) -> Part:
+              use_cache: bool = True, trim=None) -> Part:
     """Footprint of an STL. The result is saved to disk: as long as the file
-    does not change (size and date), later calls do not re-read the STL."""
+    does not change (size and date), later calls do not re-read the STL.
+    With `trim`, the footprint of the trimmed part (see apply_trim)."""
     path = str(Path(path).resolve())
-    cached = cache_file(path, res, raft_height)
+    trim = tuple(float(v) for v in trim) if trim else None
+    cached = cache_file(path, res, raft_height, trim)
     if use_cache and cached.is_file():
         try:
             with np.load(cached) as z:
@@ -223,10 +320,11 @@ def load_part(path, res: float, name: str | None = None, raft_height: float = 0.
                 return Part(name=name or Path(path).name, path=path, ntris=int(meta[0]),
                             size=tuple(float(v) for v in meta[1:4]), zmin=float(meta[4]),
                             mask=mask, origin=z["origin"], res=res, area=float(mask.sum()) * res * res,
-                            hull=z["hull"], body=z["body"], body_area=float(z["body"].sum()) * res * res)
+                            hull=z["hull"], body=z["body"], body_area=float(z["body"].sum()) * res * res,
+                            trim=trim)
         except Exception:
             pass   # unreadable cache: recompute
-    part = _compute_part(path, res, name, raft_height)
+    part = _compute_part(path, res, name, raft_height, trim)
     if use_cache:
         try:
             CACHE_DIR.mkdir(parents=True, exist_ok=True)
@@ -239,8 +337,8 @@ def load_part(path, res: float, name: str | None = None, raft_height: float = 0.
     return part
 
 
-def _compute_part(path, res: float, name: str | None = None, raft_height: float = 0.0) -> Part:
-    tris = load_stl(path)
+def _compute_part(path, res: float, name: str | None = None, raft_height: float = 0.0, trim=None) -> Part:
+    tris = load_model(path, trim)
     flat = tris.reshape(-1, 3)
     mn = flat.min(0)
     mx = flat.max(0)
@@ -268,6 +366,7 @@ def _compute_part(path, res: float, name: str | None = None, raft_height: float 
         hull=hull,
         body=body,
         body_area=float(body.sum()) * res * res,
+        trim=trim,
     )
 
 
@@ -293,6 +392,12 @@ def narrowest_angle(part: Part, plate_w: float, step: float = 0.25):
         if best is None or key < best[0]:
             best = (key, float(a), float(d), float(w))
     return best[1], best[2], best[3]
+
+
+def fits_plate(part: Part, plate_w: float, plate_d: float) -> bool:
+    """Whether the part fits the plate at some angle (flush against the edges at most)."""
+    _angle, depth, length = narrowest_angle(part, plate_w)
+    return depth <= plate_d + FLUSH_TOL and length <= plate_w + FLUSH_TOL
 
 
 def smallest_turn(part: Part, room_w: float, room_d: float, step: float = 0.5, accept=None):
@@ -1107,10 +1212,11 @@ def transform_of(pl: Placement, grid) -> tuple:
     return pl.theta, pl.part.center, np.array([cx, cy])
 
 
-def move_tris(path, theta, pivot, dest, zmin) -> np.ndarray:
+def move_tris(path, theta, pivot, dest, zmin, trim=None) -> np.ndarray:
     """Triangles of the STL rotated by theta about `pivot` (model XY),
-    moved so the pivot lands at `dest` (plate XY) and resting on Z = 0."""
-    tris = load_stl(path).astype(np.float64)
+    moved so the pivot lands at `dest` (plate XY) and resting on Z = 0.
+    `trim`: the part is the trimmed file (see apply_trim)."""
+    tris = load_model(path, trim).astype(np.float64)
     a = math.radians(theta)
     rot = np.array([[math.cos(a), -math.sin(a)], [math.sin(a), math.cos(a)]])
     tris[:, :, :2] = (tris[:, :, :2] - np.asarray(pivot)) @ rot.T + np.asarray(dest)
@@ -1120,12 +1226,12 @@ def move_tris(path, theta, pivot, dest, zmin) -> np.ndarray:
 
 def transformed_tris(pl: Placement, grid) -> np.ndarray:
     theta, c, dest = transform_of(pl, grid)
-    return move_tris(pl.part.path, theta, c, dest, pl.part.zmin)
+    return move_tris(pl.part.path, theta, c, dest, pl.part.zmin, pl.part.trim)
 
 
 def write_plate_entries(path, entries) -> int:
     """Write the single merged STL of a plate from the layout.json entries."""
-    chunks = (move_tris(e["file"], e["rotation_z_deg"], e["pivot_mm"], e["center_mm"], e["z_min_mm"])
+    chunks = (move_tris(e["file"], e["rotation_z_deg"], e["pivot_mm"], e["center_mm"], e["z_min_mm"], e.get("trim"))
               for e in entries)
     total = 0
     with open(path, "wb") as f:
@@ -1237,7 +1343,7 @@ def arrange(folder, output_dir, printer, gap=2.0, edge=1.0, rotation_step=45.0,
             res=0.5, copies=None, attempts=12, time_limit=60.0, exclude=None,
             write_stl=True, raft_height=1.0, gpu="auto", workers=None, optimize_height=False,
             attach_small_rafts=False, small_raft_mm2=1200.0, attach_min_mm2=10.0,
-            files=None, fixed_order=False, center=True) -> dict:
+            files=None, fixed_order=False, center=True, trim_oversize=False) -> dict:
     """Read the STLs in the folder, nest them and write plates, previews and layout.json."""
     copies = copies or {}
     files = [Path(f) for f in files] if files is not None else list_stls(folder, exclude)
@@ -1251,6 +1357,14 @@ def arrange(folder, output_dir, printer, gap=2.0, edge=1.0, rotation_step=45.0,
     loaded = load_parts([(str(f), res, f.name if names.count(f.name) == 1 else f"{f.parent.name}/{f.name}",
                           raft_height) for f in files], workers)
     t_load = time.time() - t_load
+    trimmed = []
+    if trim_oversize:
+        for k, (f, p) in enumerate(zip(files, loaded)):
+            if p.size[2] <= plate_h and not fits_plate(p, plate_w, plate_d):
+                offer = trim_offer(str(f), plate_w, plate_d)
+                if offer:
+                    loaded[k] = load_part(str(f), res, p.name, raft_height, trim=offer["trim"])
+                    trimmed.append({"name": p.name, **{key: v for key, v in offer.items() if key != "trim"}})
     for f, p in zip(files, loaded):
         if p.size[2] > plate_h:
             too_tall.append(p.name)
@@ -1273,7 +1387,8 @@ def arrange(folder, output_dir, printer, gap=2.0, edge=1.0, rotation_step=45.0,
                 "attach_small_rafts": bool(attach_small_rafts), "small_raft_mm2": small_raft_mm2,
                 "fixed_order": bool(fixed_order), "center": bool(center) and not fixed_order}
     return write_layout(output_dir, printer, placements, n_plates, grid, settings, models=len(parts),
-                        unplaceable=unplaceable, too_tall=too_tall, load_s=t_load, write_stl=write_stl)
+                        unplaceable=unplaceable, too_tall=too_tall, load_s=t_load, write_stl=write_stl,
+                        extra={"trimmed": trimmed} if trimmed else None)
 
 
 def grid_for(plate_w, plate_d, res, gap, edge) -> dict:
@@ -1345,6 +1460,7 @@ def write_layout(output_dir, printer, placements, n_plates, grid, settings, mode
                 "height_mm": round(it.part.size[2], 2),
                 "edge_clearance_mm": clearance(it),
                 "tight": it.tight,
+                **({"trim": [float(v) for v in it.part.trim]} if it.part.trim else {}),
             })
         if write_stl and not project_only:
             write_plate_entries(stl, entries)

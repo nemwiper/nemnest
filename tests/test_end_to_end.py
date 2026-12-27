@@ -622,3 +622,79 @@ def test_triangles_without_coordinates_are_left_out(tmp_path):
     nest.save_stl(tmp_path / "empty.stl", np.full((2, 3, 3), np.nan, np.float32))
     with pytest.raises(ValueError):
         nest.load_stl(tmp_path / "empty.stl")
+
+
+def _box(x0, x1, y0, y1, z0, z1):
+    import numpy as np
+    v = np.array([[x0, y0, z0], [x1, y0, z0], [x1, y1, z0], [x0, y1, z0],
+                  [x0, y0, z1], [x1, y0, z1], [x1, y1, z1], [x0, y1, z1]], dtype=np.float32)
+    faces = [(0, 2, 1), (0, 3, 2), (4, 5, 6), (4, 6, 7), (0, 1, 5), (0, 5, 4),
+             (1, 2, 6), (1, 6, 5), (2, 3, 7), (2, 7, 6), (3, 0, 4), (3, 4, 7)]
+    return v[np.array(faces)]
+
+
+def test_part_with_a_raft_larger_than_the_plate(tmp_path):
+    """The model fits, its raft does not: offered with the raft cut at the plate
+    edge, placed that way, exported within the plate and opened again as a project."""
+    import numpy as np
+    from nemnest import gui, nest
+    plate_w, plate_d = 200.0, 100.0
+    # a 0.5 mm raft 180 x 104, and on it a block 170 x 96 pushed to one side
+    tris = np.concatenate([_box(0, 180, 0, 104, 0, 0.5), _box(5, 175, 6, 102, 0.5, 20)])
+    src = tmp_path / "models"
+    src.mkdir()
+    nest.save_stl(src / "wide.stl", tris)
+    nest.save_stl(src / "small.stl", _box(0, 20, 0, 15, 0, 10))
+
+    part = nest.load_part(src / "wide.stl", 0.5, None, 1.0, use_cache=False)
+    assert not nest.fits_plate(part, plate_w, plate_d)
+    offer = nest.trim_offer(src / "wide.stl", plate_w, plate_d)
+    assert offer and offer["cut_below_mm"] == 0.5 and abs(offer["overhang_mm"] - 2.0) < 0.05
+    assert abs(offer["outside_mm2"] - 4.0 * 180) < 70 and 0.03 < offer["outside_share"] < 0.05
+    # too much to lose: nothing is offered
+    nest.save_stl(src / "huge.stl", _box(0, 180, 0, 140, 0, 20))
+    assert nest.trim_offer(src / "huge.stl", plate_w, plate_d) is None
+    (src / "huge.stl").unlink()
+
+    cut = nest.load_model(src / "wide.stl", offer["trim"])
+    flat = cut.reshape(-1, 3)
+    assert np.ptp(flat[:, 1]) <= plate_d + 1e-3 and np.ptp(flat[:, 0]) <= plate_w
+    block = cut[cut[:, :, 2].max(axis=1) > 0.5]
+    assert abs(np.ptp(block[:, :, 1]) - 96) < 1e-3                 # the model itself is untouched
+
+    session = gui.Session(printer={"name": "test", "size_mm": [plate_w, plate_d, 150.0]})
+    session.add_folder(src, workers=1)
+    session.layout()
+    wide = str((src / "wide.stl").resolve())
+    assert [Path(p).name for p in session.trim_candidates()] == ["wide.stl"]
+    offers = session.trim_offers(session.trim_candidates())
+    session.set_trim(session.trim_candidates()[0], next(iter(offers.values()))["trim"])
+    session.layout()
+    assert not session.unplaceable and len(session.placements) == 2 and not session.trim_candidates()
+
+    out = tmp_path / "plates"
+    result = session.export(out)
+    entry = [e for p in result["plates"] for e in p["parts"] if e["name"] == "wide.stl"][0]
+    assert entry["trim"] and entry["tight"]
+    for plate in result["plates"]:
+        flat = nest.load_stl(plate["stl"]).reshape(-1, 3)
+        assert np.ptp(flat[:, 0]) <= plate_w + 0.06 and np.ptp(flat[:, 1]) <= plate_d + 0.06
+
+    again = gui.Session()
+    again.load_project(out / "layout.json", workers=1)
+    assert len(again.placements) == 2 and len(again.trims) == 1
+    out2 = tmp_path / "plates2"
+    again.export(out2)
+    assert (out2 / "plate_01.stl").read_bytes() == (out / "plate_01.stl").read_bytes()
+
+    # a different printer: the trim made for the old plate is dropped
+    again.set_printer({"name": "big", "size_mm": [300.0, 200.0, 150.0]})
+    assert not again.trims
+    assert all(p.trim is None for p in again.parts.values())
+
+    # command-line way: refused by default, placed with trim_oversize
+    r1 = nest.arrange(src, tmp_path / "a1", {"size_mm": [plate_w, plate_d, 150.0]}, rotation_step=0, fixed_order=True)
+    assert [u["name"] for u in r1["does_not_fit"]] == ["wide.stl"]
+    r2 = nest.arrange(src, tmp_path / "a2", {"size_mm": [plate_w, plate_d, 150.0]}, rotation_step=0, fixed_order=True,
+                      trim_oversize=True)
+    assert not r2["does_not_fit"] and [t["name"] for t in r2["trimmed"]] == ["wide.stl"]

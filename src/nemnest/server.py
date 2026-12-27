@@ -97,6 +97,13 @@ TOOLS = [
                                                    "together to reduce the sum of plate heights, i.e. total "
                                                    "print time. Never adds plates; takes longer to compute. "
                                                    "Default: the user's config (false)."},
+                "trim_oversize": {"type": "boolean",
+                                  "description": "true = a part that fits the plate at no angle, but whose "
+                                                 "supports and model fit while only the raft (the lowest "
+                                                 "few mm) sticks out, is placed anyway with that strip cut "
+                                                 "off at the plate edge; the result lists such parts under "
+                                                 "'trimmed'. Ask the user first. Default false: such parts "
+                                                 "are listed under 'does_not_fit'."},
                 "attach_small_rafts": {"type": "boolean",
                                        "description": "true = small isolated parts are moved, on the same "
                                                       "plate, so their raft overlaps the raft of a larger "
@@ -251,6 +258,7 @@ def tool_arrange_plates(args):
         optimize_height=bool(args.get("optimize_height", config.get("optimize_height", False))),
         attach_small_rafts=bool(args.get("attach_small_rafts", config.get("attach_small_rafts", True))),
         center=bool(args.get("center_plates", config.get("center_plates", True))),
+        trim_oversize=bool(args.get("trim_oversize", False)),
         small_raft_mm2=float(args.get("small_raft_mm2", config.get("small_raft_mm2", 1200.0))),
         attach_min_mm2=float(args.get("attach_min_mm2", config.get("attach_min_mm2", 10.0))),
         gap=cfg.check_gap(args.get("gap_mm", config.get("gap_mm", 2.0))),

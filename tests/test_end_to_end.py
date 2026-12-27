@@ -605,3 +605,20 @@ def test_project_follows_its_folder_and_reports_missing_files(workspace, tmp_pat
         assert _where(untouched) == had                          # a bad file changes nothing
     with pytest.raises(ValueError):
         gui.Session().save_project(tmp_path / "empty.json")
+
+
+def test_triangles_without_coordinates_are_left_out(tmp_path):
+    """Some exporters write triangles made of NaN: the part must still load."""
+    import numpy as np
+    from nemnest import nest
+    box = np.array([[[0, 0, 0], [30, 0, 0], [30, 20, 0]], [[0, 0, 0], [30, 20, 0], [0, 20, 0]],
+                    [[0, 0, 5], [30, 0, 5], [30, 20, 5]], [[0, 0, 5], [30, 20, 5], [0, 20, 5]]], dtype=np.float32)
+    broken = np.concatenate([box[:2], np.full((3, 3, 3), np.nan, np.float32), box[2:],
+                             np.array([[[0, 0, 0], [np.inf, 0, 0], [1, 1, 0]]], dtype=np.float32)])
+    nest.save_stl(tmp_path / "broken.stl", broken)
+    assert np.array_equal(nest.load_stl(tmp_path / "broken.stl"), box)
+    part = nest.load_part(tmp_path / "broken.stl", 0.5, None, 1.0)
+    assert abs(part.size[0] - 30) < 1.5 and abs(part.size[1] - 20) < 1.5
+    nest.save_stl(tmp_path / "empty.stl", np.full((2, 3, 3), np.nan, np.float32))
+    with pytest.raises(ValueError):
+        nest.load_stl(tmp_path / "empty.stl")

@@ -64,7 +64,21 @@ STL_REC = np.dtype([("n", "<f4", (3,)), ("v", "<f4", (3, 3)), ("a", "<u2")])
 # ---------------------------------------------------------------- STL I/O
 
 def load_stl(path) -> np.ndarray:
-    """Return the triangles as an (n, 3, 3) float32 array."""
+    """Return the triangles as an (n, 3, 3) float32 array.
+
+    Triangles with a coordinate that is not a number (NaN or infinite) are
+    left out: some exporters write a few of them, they have no shape, and
+    slicers skip them too."""
+    tris = _read_stl(path)
+    good = np.isfinite(tris).all(axis=(1, 2))
+    if not good.all():
+        tris = np.ascontiguousarray(tris[good])
+        if not len(tris):
+            raise ValueError(f"Unreadable STL: {path} has no triangle with valid coordinates")
+    return tris
+
+
+def _read_stl(path) -> np.ndarray:
     path = str(path)
     size = os.path.getsize(path)
     with open(path, "rb") as f:

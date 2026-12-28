@@ -1,3 +1,3 @@
 """nemnest: auto-nesting of pre-supported STLs onto resin printer build plates."""
 
-__version__ = "0.3.2"
+__version__ = "0.3.3"

@@ -64,6 +64,9 @@ def build_parser() -> argparse.ArgumentParser:
     h.add_argument("--optimize-height", dest="optimize_height", action="store_true", default=None,
                    help="group tall parts to cut total print time, never adding plates")
     h.add_argument("--no-optimize-height", dest="optimize_height", action="store_false")
+    p.add_argument("--trim-oversize", dest="trim_oversize", action="store_true", default=None,
+                   help="place a part that is a little too large anyway, if only its raft sticks out: "
+                        "the strip outside the plate is cut off")
     r = p.add_mutually_exclusive_group()
     r.add_argument("--attach-small-rafts", dest="attach_small_rafts", action="store_true", default=None,
                    help="move small parts so their raft overlaps a larger one")
@@ -177,7 +180,7 @@ def cmd_scan(ns, server):
 def cmd_arrange(ns, server):
     args = _common(ns, {"folder": _folders(ns), "exclude": ns.exclude, "write_stl": not ns.no_stl})
     for key, value in (("output_dir", ns.output), ("optimize_height", ns.optimize_height),
-                       ("attach_small_rafts", ns.attach_small_rafts),
+                       ("attach_small_rafts", ns.attach_small_rafts), ("trim_oversize", ns.trim_oversize),
                        ("center_plates", ns.center_plates), ("gap_mm", ns.gap),
                        ("edge_margin_mm", ns.edge), ("raft_height_mm", ns.raft_height),
                        ("rotation_step_deg", ns.rotation_step), ("attempts", ns.attempts),

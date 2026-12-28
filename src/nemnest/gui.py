@@ -35,6 +35,16 @@ def progress_fraction(info: dict) -> float:
             "height": 0.70 + 0.25 * share, "rafts": 0.97}.get(info["phase"], 0.0)
 
 
+def trim_question(name: str, offer: dict) -> str:
+    """What the user is asked before a part is placed with its raft cut."""
+    return (f"{name} does not fit the plate at any angle.\n\n"
+            f"Turned by {offer['angle_deg']:g}°, everything higher than {offer['cut_below_mm']:g} mm fits. "
+            f"Only the lowest {offer['cut_below_mm']:g} mm (the raft and the feet of the supports) reaches "
+            f"{offer['overhang_mm']:g} mm past the plate edge: {offer['outside_mm2']:g} mm², "
+            f"{offer['outside_share']:.1%} of the footprint, would not be printed.\n\n"
+            "Place it this way, with that strip cut off at the edge of the plate?")
+
+
 def news_to_show(config: dict, existing_user: bool, version: str = __version__) -> list:
     """The changelog sections to show when this version starts for the first
     time: everything since the version that ran last. Nothing on a first
@@ -134,6 +144,8 @@ class Session:
         self.label_index: dict[str, int] = {}
         self.settings: dict = {}
         self.project: str | None = None      # the project file this session was opened from or saved to
+        self.trims: dict[str, tuple] = {}    # files placed with their raft cut at the plate edge
+        self.no_trim: set[str] = set()       # files for which that was refused, or is not possible
         self.clear_layout()
 
     # ---- parts
@@ -198,6 +210,28 @@ class Session:
     def set_printer(self, ref):
         self.printer = cfg.resolve_printer(ref, self.config)
         self.resin = self._remembered_resin()      # each printer has its own resin choice
+        for path in list(self.trims):              # a trim is made for one plate size
+            self.set_trim(path, None)
+        self.no_trim.clear()
+
+    # ---- parts a little too large: on the plate with the raft cut at its edge
+    def trim_candidates(self) -> list:
+        """The files that do not fit the plate and were not asked about yet."""
+        paths = {self.files[self.label_index[u["name"]]] for u in self.unplaceable if u["name"] in self.label_index}
+        return [p for p in dict.fromkeys(self.files) if p in paths and p not in self.trims and p not in self.no_trim]
+
+    def trim_offers(self, paths) -> dict:
+        """{file: how it could be placed with the raft cut (nest.trim_offer), or None}."""
+        plate_w, plate_d, _h = self.printer["size_mm"]
+        return {p: nest.trim_offer(p, plate_w, plate_d) for p in paths}
+
+    def set_trim(self, path, trim) -> None:
+        """Use the file trimmed (`trim` from an offer), or whole again (None)."""
+        if trim is None:
+            self.trims.pop(path, None)
+        else:
+            self.trims[path] = tuple(trim)
+        self.parts[path] = nest.load_part(path, self.res, None, self.raft_height, trim=self.trims.get(path))
 
     def set_resin(self, ref):
         """Choose the resin profile used for slicing with the current printer
@@ -334,10 +368,12 @@ class Session:
         found = [(k, e, locate(e)) for k, e in entries]
         missing = sorted({Path(e["file"]).name for _k, e, where in found if where is None})
         wanted = list(dict.fromkeys(where for _k, _e, where in found if where))
-        parts = dict(zip(wanted, nest.load_parts([(p, res, None, raft) for p in wanted], workers))) if wanted else {}
+        trims = {where: tuple(e["trim"]) for _k, e, where in found if where and e.get("trim")}
+        parts = dict(zip(wanted, nest.load_parts([(p, res, None, raft, trims.get(p)) for p in wanted], workers))) if wanted else {}
 
         self.printer, self.gap, self.edge, self.res, self.raft_height = printer, gap, edge, res, raft
         self.parts = parts
+        self.trims, self.no_trim = trims, set()
         self.clear_layout()
         self.grid = {**nest.grid_for(size[0], size[1], res, gap, edge), "stats": {}}
         self.files, self.placements, self.label_index = [], [], {}
@@ -464,6 +500,8 @@ def main(argv=None) -> int:
             plate_text.set("No plates yet")
             status.set(hint if not session.files else "No part could be placed")
         problems = [f"Does not fit the plate: {u['name']}" for u in session.unplaceable]
+        cut = {session.parts[f].name for f in session.trims if f in session.files}
+        problems += [f"Raft cut at the plate edge: {name}" for name in sorted(cut)]
         problems += [f"Turned {t['rotation_z_deg']:g}° to fit: {t['name']}" for t in (session.grid or {}).get("turned", [])]
         problems += [f"Too tall for the printer: {name}" for name in session.too_tall]
         notes.set("\n".join(problems))
@@ -516,7 +554,32 @@ def main(argv=None) -> int:
             messagebox.showerror("nemnest", str(value))
         elif done:
             done(value)
+        if ok and not state["busy"]:
+            look_for_trims()
         root.after(80, poll)
+
+    # ---- a part a little too large: offer to print it with the raft cut at the plate edge
+    def look_for_trims():
+        if session.optimised:
+            return
+        pending = session.trim_candidates()
+        if pending:
+            run("Looking for a way to fit the large parts…", lambda: session.trim_offers(pending), ask_trims)
+
+    def ask_trims(offers):
+        accepted = []
+        for path, offer in offers.items():
+            name = Path(path).name
+            if offer and messagebox.askyesno("nemnest", trim_question(name, offer), parent=root):
+                accepted.append((path, offer["trim"]))
+            else:
+                session.no_trim.add(path)
+        if accepted:
+            def work():
+                for path, trim in accepted:
+                    session.set_trim(path, trim)
+                session.layout()
+            run("Rearranging…", work, jump_to_last=True)
 
     def centre(win):
         win.update_idletasks()
@@ -1225,6 +1288,7 @@ def main(argv=None) -> int:
         session.add_paths(argv or [])
         if session.files:
             session.layout()
+            root.after(400, look_for_trims)
     root.after(50, refresh)
     root.after(80, poll)
     root.mainloop()

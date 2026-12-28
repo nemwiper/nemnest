@@ -3,6 +3,11 @@
 The newest version comes first. The window shows these notes when an update
 is offered and once after it has been installed.
 
+## 0.3.3 (unreleased)
+
+- **A raft a little larger than the plate.** When a part fits the plate at no angle, nemnest looks for the angle at which the supports and the model fit and only the raft sticks out. If there is one, it asks whether to place the part that way: the strip outside the plate, a millimetre or two of raft, is cut off at the plate edge and everything else prints as it is. From the command line: `nemnest arrange --trim-oversize`.
+- **Files with broken triangles load.** Some exporters write a few triangles whose coordinates are not numbers. nemnest stopped on such a file; now it leaves those triangles out, as slicers do, and they are not written to the plates either.
+
 ## 0.3.2 (2026-12-26)
 
 - **Name your print files.** *Export and slice* asks for a name: the sliced files become `Name_01.goo`, `Name_02.goo` and so on, instead of `plate_01.goo`. Leave it empty to keep the old names. From the command line: `nemnest slice --name`.

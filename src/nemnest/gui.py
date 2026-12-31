@@ -1283,7 +1283,7 @@ def main(argv=None) -> int:
         try:
             session.load_project(projects[0])
         except ValueError as exc:
-            root.after(300, lambda: messagebox.showerror("nemnest", str(exc)))
+            root.after(300, messagebox.showerror, "nemnest", str(exc))
     else:
         session.add_paths(argv or [])
         if session.files:
